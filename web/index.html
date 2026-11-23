@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Wangoz.EV Rules Simulator</title>
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">⚡</div>
+      <div>
+        <div class="title">Wangoz.EV Rules Simulator</div>
+        <div class="sub" id="rulebookMeta">Loading rulebook…</div>
+      </div>
+    </div>
+    <nav class="tabs" id="tabs">
+      <button data-tab="sim" class="on">Simulate</button>
+      <button data-tab="edit">Edit values</button>
+      <button data-tab="tests">Tests <span class="pill" id="testPill">…</span></button>
+      <button data-tab="book">Rulebook</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- ================= SIMULATE ================= -->
+    <section id="tab-sim" class="tab on">
+      <div class="simgrid">
+        <div class="mapwrap">
+          <canvas id="map"></canvas>
+          <div class="hud">
+            <div class="clock"><span id="clock">08:00</span><span class="day" id="dayLabel">Mon · Namakkal</span></div>
+            <div class="progress"><div id="dayBar"></div></div>
+            <div class="controls">
+              <button id="btnPlay" class="iconbtn" title="Play / pause">❚❚</button>
+              <div class="seg" id="speedSeg">
+                <button data-speed="1">1×</button><button data-speed="5" class="on">5×</button><button data-speed="15">15×</button><button data-speed="60">60×</button>
+              </div>
+              <button id="btnHour" class="iconbtn" title="Skip ahead 1 hour">+1h</button>
+            </div>
+            <div class="controls small">
+              <label>Incidents
+                <select id="incidents"><option value="off">Off</option><option value="normal" selected>Normal</option><option value="chaotic">Chaotic</option></select>
+              </label>
+              <button id="btnRestart" class="textbtn">New day</button>
+              <button id="btnFit" class="textbtn">Fit map</button>
+            </div>
+          </div>
+          <div class="legendbtn" id="legendBtn">Legend</div>
+          <div class="legend" id="legend" hidden></div>
+          <div class="toasts" id="toasts"></div>
+          <div class="kpis" id="kpis"></div>
+        </div>
+        <aside class="panel">
+          <div class="ptabs" id="ptabs">
+            <button data-p="riders" class="on">Riders</button>
+            <button data-p="hub">Hub &amp; queue</button>
+            <button data-p="log">Event log</button>
+            <button data-p="money">Money</button>
+          </div>
+          <div class="pbody" id="pbody"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ================= EDIT VALUES ================= -->
+    <section id="tab-edit" class="tab">
+      <div class="page">
+        <div class="banner" id="editBanner"></div>
+        <div id="driftBox"></div>
+        <div id="editGroups"></div>
+      </div>
+      <div class="savebar" id="saveBar" hidden>
+        <span id="changeCount">0 changes</span>
+        <button class="textbtn" id="btnDiscard">Discard</button>
+        <button class="primary" id="btnReview">Review &amp; save</button>
+      </div>
+    </section>
+
+    <!-- ================= TESTS ================= -->
+    <section id="tab-tests" class="tab">
+      <div class="page">
+        <div class="testhead">
+          <div>
+            <h2 id="testSummary">Tests</h2>
+            <p class="muted">Each test plays a rider's story through the rules engine. Expected values are formulas over the rulebook values (e.g. <code>21 × in_slot_rate_paise_per_km</code>), so they stay valid when you change a rate — a failure means the <em>behaviour</em> changed.</p>
+          </div>
+          <div class="testbtns">
+            <button class="primary" id="btnRunTests">Run all</button>
+            <button class="textbtn" id="btnExportTests">Export JSON</button>
+          </div>
+        </div>
+        <div id="testList"></div>
+      </div>
+    </section>
+
+    <!-- ================= RULEBOOK ================= -->
+    <section id="tab-book" class="tab">
+      <div class="bookgrid">
+        <nav class="toc" id="toc"></nav>
+        <article class="book" id="book"></article>
+      </div>
+    </section>
+  </main>
+
+  <div class="modal" id="modal" hidden>
+    <div class="modalcard">
+      <div class="modalhead"><h3 id="modalTitle"></h3><button class="iconbtn" id="modalClose">✕</button></div>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- EMBEDDED-RULES -->
+  <script src="js/rulesmd.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/testrunner.js"></script>
+  <script src="js/scenarios.js"></script>
+  <script src="js/map.js"></script>
+  <script src="js/sim.js"></script>
+  <script src="js/markdown.js"></script>
+  <script src="js/render.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
