@@ -457,7 +457,7 @@
     } else {
       banner.className = 'banner static';
       banner.innerHTML = `<b>Read-only copy of the rulebook.</b> You can still try new values: they apply in this browser only${state.localCopy ? ' (you have a browser copy with changes)' : ''}. To change the repo, run <code>go run ./server</code> and open <code>localhost:8080</code>, or download the MD.
-        <div class="row"><button class="textbtn" id="btnDownload">Download MD</button>${state.localCopy ? '<button class="textbtn" id="btnResetLocal">Reset to repo version</button>' : ''}</div>`;
+        <div class="row"><button class="textbtn" id="btnDownload">${state.source === 'embedded' ? 'Copy MD' : 'Download MD'}</button>${state.localCopy ? '<button class="textbtn" id="btnResetLocal">Reset to repo version</button>' : ''}</div>`;
     }
     const drift = R.checkSync(state.md, state.cfg);
     const unknown = R.unknownTags(state.md, state.cfg);
@@ -537,7 +537,7 @@
       ${state.source === 'server' ? `<label class="field">Commit message<input id="commitMsg" value="${esc(msg)}"></label>` : ''}
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap">
         <button class="textbtn" id="mCancel">Cancel</button>
-        ${state.source === 'server' ? '<button class="primary" id="mSave">Save &amp; commit</button>' : '<button class="textbtn" id="mDownload">Apply + download MD</button><button class="primary" id="mApply">Apply in this browser</button>'}
+        ${state.source === 'server' ? '<button class="primary" id="mSave">Save &amp; commit</button>' : `<button class="textbtn" id="mDownload">Apply + ${state.source === 'embedded' ? 'copy' : 'download'} MD</button>`+'<button class="primary" id="mApply">Apply in this browser</button>'}
       </div><div id="saveResult"></div>`;
     openModal('Review changes', html);
     $('#mCancel').onclick = closeModal;
@@ -582,13 +582,24 @@
     $('#mRestart').onclick = () => { closeModal(); newSim(); showTab('sim'); };
   }
 
-  function downloadMd(md) {
-    const blob = new Blob([md || state.md], { type: 'text/markdown' });
+  // Hosted single-file copies can't start downloads, so they copy to the clipboard instead.
+  function saveText(text, filename, type) {
+    if (state.source === 'embedded') {
+      try {
+        navigator.clipboard.writeText(text).then(() => toast(`Copied ${filename} to the clipboard`, 'good'), () => toast('Copy was blocked by the browser', 'warn'));
+      } catch (e) { toast('Copy was blocked by the browser', 'warn'); }
+      return;
+    }
+    const blob = new Blob([text], { type });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'wangoz-ev-rules.md';
+    a.download = filename;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  function downloadMd(md) {
+    saveText(md || state.md, 'wangoz-ev-rules.md', 'text/markdown');
   }
 
   // ================================================================ TESTS
@@ -629,10 +640,7 @@
 
   function exportTests() {
     const data = { rulebook: state.parsed.meta, values: state.cfg, scenarios: window.WScenarios, results: state.results.map((r) => ({ id: r.id, pass: r.pass, checks: r.checks })) };
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob); a.download = 'wangoz-ev-scenarios.json';
-    document.body.appendChild(a); a.click(); a.remove();
+    saveText(JSON.stringify(data, null, 2), 'wangoz-ev-scenarios.json', 'application/json');
   }
 
   // ================================================================ RULEBOOK
