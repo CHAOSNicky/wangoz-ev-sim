@@ -6,9 +6,10 @@ This is a separate tool, not connected to production. It exists to **understand,
 
 | Part | What it does |
 |---|---|
-| **Simulate** | Map of Namakkal (5 main roads, hub, 12 restaurants, 30 delivery areas), 10 riders, 5 scooters, a day clock. Tap a rider to follow them and trigger events: breakdown, emergency, accident, late return, forgotten End Ride, cancellation, fine… Every event in the log cites its rule section. |
+| **Simulate** | 3D map of Namakkal (5 main roads, hub, 12 restaurants, 30 delivery areas, the fort, temple, railway), 10 riders, 5 scooters, a day clock with day/night. Tap a rider to follow them and trigger events: breakdown, emergency, accident, late return, forgotten End Ride, cancellation, fine… Every event in the log cites its rule section. |
+| **Scenarios** (Simulate → Scenarios) | Pick any rule case and watch it on its own: only the riders and scooters that story needs, with play/pause, speed, "next event", the live bill, and the rule decisions under each step. It ends with the test's pass/fail checks. Also reachable from **▶ Watch** on every test. |
 | **Edit values** | Every §2 value. Saving rewrites the MD (the §2 table **and** every tagged mention in the text), then commits and pushes. |
-| **Tests** | 25 rule scenarios. Expected results are formulas over the §2 values, so they keep passing when you change a rate and fail only when behaviour changes. |
+| **Tests** | 57 rule scenarios covering every rulebook case with a rider-facing outcome. Expected results are formulas over the §2 values, so they keep passing when you change a rate and fail only when behaviour changes. |
 | **Rulebook** | The MD rendered, with the live values highlighted and the list of simulator assumptions for undecided rules. |
 
 ## Quick start
@@ -21,6 +22,8 @@ node tools/bundle.mjs        # build dist/wangoz-ev-simulator.html (one file, op
 ```
 
 Requirements: Go 1.22+ for the server, Node 18+ for the tests and the bundle. No npm packages.
+
+The 3D view loads Three.js 0.160 from jsDelivr (pinned in the import map in `web/index.html`). Without internet, or without WebGL, the app falls back to the 2D map automatically. The **View** menu on the map switches between *3D · HD* (shadows, bloom), *3D · Lite* (faster, chosen by default on phones) and *2D*, and the browser remembers the choice.
 
 ### Put it on GitHub
 
@@ -48,7 +51,7 @@ The editor only changes **values**. Logic changes happen in code, together with 
 1. Update the rule text in `rules/wangoz-ev-rules.md` (and the §2 table if a new value is needed).
 2. Change the logic in `web/js/engine.js`. Billing is the `Trip` class; warnings, unlock checks, settlement and the booking pool are plain functions below it.
 3. If the game should show it, wire it into `web/js/sim.js`, and add a button in `actionsHtml()` in `web/js/app.js`.
-4. Add or adjust a scenario in `web/js/scenarios.js`, then run `node tests/run.mjs`.
+4. Add or adjust a scenario in `web/js/scenarios.js` (give it a one-line `story`), then run `node tests/run.mjs`. It automatically appears in Simulate → Scenarios. If it uses a new event type, add it to `compileRider` in `testrunner.js` and a plain-words line to `describe()` in `replay.js`.
 5. Bump the version line in the MD.
 
 If you resolve one of the open items below, remove its assumption from `ASSUMPTIONS` in `engine.js` and update the code.
@@ -70,6 +73,11 @@ These show as yellow **undecided** badges in the event log:
 | A9 | §10.2 | Cancellation warning window fixed at 2 h |
 | A10 | §2.3 | No GST |
 | A11 | §3.5 | Rider waiting at the hub with no scooter physically free → reservation expires without a warning |
+| A12 | §8.2 | Photo rejected by staff → billing resumes from the rejection (minutes waiting for staff are not billed) |
+
+## Rulebook items without a scenario
+
+These are admin or integration processes with no billing, warning or booking outcome to check, so they have no scenario: the HELD reservation TTL (§3.3, no value in §2), unauthorised scooter movement alerts (§12.2), settlement retries and reconciliation (§11.4, §15), rider deactivated mid-trip (§15, plays out like any grace breach), fines for riders who already left (§12.3, manual), licence-expiry reminders (§13), and battery % rules (pending, A6).
 
 ## Simulation-only inputs (not rules)
 
@@ -85,11 +93,13 @@ server/main.go             local server: serves the app, saves the MD, git commi
 web/index.html, css/       the app
 web/js/rulesmd.js          parse the §2 table, rewrite table + tags
 web/js/engine.js           the rules as code
-web/js/testrunner.js       scenario runner (formulas over §2 values)
-web/js/scenarios.js        the rule tests
+web/js/testrunner.js       scenario runner: compiles a scenario into timed steps (formulas over §2 values)
+web/js/scenarios.js        the rule tests (also the playable scenarios)
+web/js/replay.js           plays one scenario on the map, step by step
 web/js/map.js              Namakkal roads, hub, restaurants, areas, routing
 web/js/sim.js              the day simulation
-web/js/render.js           canvas map
+web/js/render.js           2D canvas map (fallback)
+web/js/render3d.js         3D low-poly map (Three.js from CDN)
 web/js/app.js              UI
 tests/run.mjs              terminal test runner
 tools/bundle.mjs           single-file build

@@ -111,10 +111,7 @@
       return r;
     }
 
-    bayPos(i) {
-      const [x, y] = M.hub.pos;
-      return [x - 0.024 + (i % 5) * 0.012, y + 0.008 - Math.floor(i / 5) * 0.016];
-    }
+    bayPos(i) { return M.bayPos(i); }
 
     riderById(id) { return this.riders.find((r) => r.id === id); }
 
@@ -134,7 +131,7 @@
       const res = E.book(this.pool, r, r.evHours, t, this.cfg);
       r.booking = res;
       r.bookingType = res.type;
-      this.note(r, `Books ${r.evHours.length} EV slot(s): ${res.status === 'RESERVED' ? 'direct reservation' : res.top ? 'queued at the top' : 'queued'} — ${res.why}`, res.rule, { kind: res.status === 'RESERVED' ? 'good' : 'info', t });
+      this.note(r, `Books ${r.evHours.length} EV slot(s): ${res.status === "REJECTED" ? "rejected" : res.status === "RESERVED" ? "direct reservation" : res.top ? 'queued at the top' : 'queued'} — ${res.why}`, res.rule, { kind: res.status === 'RESERVED' ? 'good' : 'info', t });
     }
 
     assignHour(h, why) {

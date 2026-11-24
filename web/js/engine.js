@@ -23,6 +23,7 @@
     A9: { ref: '§10.2', text: 'The cancellation warning window is a fixed 2 h (it is not a §2 value).' },
     A10: { ref: '§2.3 / §19 P9', text: 'GST is not applied to any amount.' },
     A11: { ref: '§3.5', text: 'If the rider is waiting at the hub but no scooter is physically free (the previous rider is late), the reservation expires at the no-show deadline without a warning.' },
+    A12: { ref: '§8.2', text: 'When hub staff reject the parked-scooter photo, billing resumes from the moment of rejection; the minutes spent waiting for staff are not billed.' },
   };
 
   const CONST = {
@@ -269,9 +270,16 @@
     /** Scooter parked inside the hub (ignition off, speed 0). Billing is frozen in a snapshot in case of auto-end. */
     markParked(t, ctx) {
       this.tick(t, ctx);
-      if (!this.billing || this.snapshot) return;
+      if (!this.billing || this.snapshot) return false;
+      if (!this.autoEndAllowed(t)) {
+        this.emit(t, 'PARKED_NO_AUTOEND', '§8.3', this.isBreak(t)
+          ? "Parked in the hub during a 3+ rider's break — hub idle auto-end never applies during a break"
+          : 'Parked in the hub before the slot ended — hub idle auto-end applies only after slot end');
+        return false;
+      }
       this.snapshot = { at: t, state: clone(this.billingState()) };
       this.pending = [];
+      return true;
     }
 
     markMoving() {
@@ -291,6 +299,7 @@
     stop(t, reason, phase, rule, msg, extra, ctx) {
       this.tick(t, ctx);
       if (this.snapshot) this.markMoving(); // tap / report while parked: billing ran up to now
+      this.preStopPhase = this.phase;
       this.billing = false;
       this.stopReason = reason;
       this.billingStopMin = t;
@@ -307,6 +316,18 @@
     /** §8.2 — GPS can't confirm hub; billing stops at photo submission. */
     endRideWithPhoto(t, ctx) {
       this.stop(t, 'END_RIDE_PHOTO', 'END_PENDING_STAFF', '§8.2', 'GPS could not confirm the hub — photo submitted, billing stopped, staff to confirm', null, ctx);
+    }
+
+    /** §8.2 — staff reject the photo: billing resumes (A12: from the rejection). */
+    photoRejected(t) {
+      if (this.stopReason !== 'END_RIDE_PHOTO' || this.phase !== 'END_PENDING_STAFF') return false;
+      this.phase = this.preStopPhase || 'ACTIVE';
+      this.billing = true;
+      this.stopReason = null;
+      this.billingStopMin = null;
+      this.lastT = Math.max(this.lastT, t);
+      this.emit(t, 'PHOTO_REJECTED', '§8.2', 'Hub staff rejected the photo — billing resumes; park properly and tap End Ride again', { assumption: 'A12' });
+      return true;
     }
 
     staffConfirm(t) {
@@ -602,6 +623,12 @@
   function book(pool, rider, evHours, t, cfg) {
     const priority = evHours.length >= cfg.min_ev_slots_for_direct_reservation;
     const type = priority ? '3plus' : '1to2';
+    const d = rider.discipline;
+    const banned = rider.evBanned || (d && d.evBanUntilMin !== null && d.evBanUntilMin !== undefined && t < d.evBanUntilMin);
+    if (banned || rider.licenceValid === false || rider.blocked || (d && d.blockPending)) {
+      const why = banned ? 'Active EV ban' : rider.licenceValid === false ? 'Driving licence invalid or expired' : 'Rider is blocked';
+      return { status: 'REJECTED', type, top: false, hours: [], rule: '§3.3', why: `${why} — Wangoz offers: book without EV or cancel` };
+    }
     if (priority) {
       const before = evHours.filter((h) => t <= h * 60 - cfg.priority_cutoff_minutes);
       const after = evHours.filter((h) => !before.includes(h));
@@ -647,8 +674,48 @@
     return assigned;
   }
 
+  /**
+   * §3.2 cancellation of some EV slots. A 3+ rider who drops below the minimum is downgraded:
+   * every remaining reservation goes back to the queue, like any 1–2 slot rider.
+   */
+  function cancelSlots(pool, riderId, evHours, cancelHours, t, cfg) {
+    const before = evHours.slice().sort((a, b) => a - b);
+    const remaining = before.filter((h) => !cancelHours.includes(h));
+    const wasPriority = before.length >= cfg.min_ev_slots_for_direct_reservation;
+    const nowPriority = remaining.length >= cfg.min_ev_slots_for_direct_reservation;
+    const heldBefore = [];
+    for (let h = 0; h <= 30; h++) if (pool.holds(riderId, h)) heldBefore.push(h);
+    pool.dequeue(riderId, cancelHours);
+    const out = { remaining, type: nowPriority ? '3plus' : '1to2', downgraded: false, released: [], requeued: [], rule: '§3.2' };
+    if (wasPriority && !nowPriority) {
+      pool.release(riderId, heldBefore);
+      out.released = heldBefore;
+      remaining.forEach((h) => { if (heldBefore.includes(h)) { pool.enqueue(riderId, h, t, false); out.requeued.push(h); } });
+      out.downgraded = true;
+      out.why = `Dropped to ${remaining.length} EV slot(s) — remaining reservations released to the queue`;
+      return out;
+    }
+    const keep = nowPriority && remaining.length ? custodySpan(remaining, '3plus') : remaining;
+    const drop = heldBefore.filter((h) => !keep.includes(h));
+    pool.release(riderId, drop);
+    out.released = drop;
+    out.why = `Cancelled ${cancelHours.length} slot(s); ${remaining.length} EV slot(s) left`;
+    return out;
+  }
+
+  /** §7.5 km dispute. Times in minutes. settledAt: when the week containing the trip was settled (or null). */
+  function disputeDecision(o) {
+    const { cfg, closedMin, raisedAt, resolvedAt, accepted, settledAt } = o;
+    const inWindow = raisedAt - closedMin <= cfg.dispute_window_hours * 60;
+    const slaMissed = resolvedAt - raisedAt > cfg.dispute_sla_hours * 60;
+    if (!inWindow) return { status: 'REJECTED_LATE', inWindow, slaMissed: false, week: null, rule: '§7.5' };
+    if (!accepted) return { status: 'REJECTED', inWindow, slaMissed, week: null, rule: '§7.5' };
+    const settled = settledAt !== null && settledAt !== undefined && settledAt >= closedMin && settledAt <= resolvedAt;
+    return { status: 'CREDITED', inWindow, slaMissed, week: settled ? 'NEXT_WEEK' : 'THIS_WEEK', rule: '§7.5' };
+  }
+
   const api = {
-    ASSUMPTIONS, CONST, Trip, computeGrace, stageLabel,
+    ASSUMPTIONS, CONST, Trip, computeGrace, stageLabel, cancelSlots, disputeDecision,
     createDiscipline, applyWarning, consequenceText, cancellationWarning,
     checkUnlock, allowedBalance, settleWeek,
     Pool, book, assignQueue, custodySpan,

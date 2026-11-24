@@ -1,14 +1,17 @@
 /*
  * scenarios.js — rule tests. Each scenario is plain data:
  *   slots   : [["HH:MM","HH:MM"], ...]       the rider's EV slots
- *   rider   : { type: "1to2" | "3plus", discipline: { monthCount, earlyCancels, damageCount } }
+ *   rider   : { type: "1to2" | "3plus", discipline: { monthCount, lifetimeCount, earlyCancels, damageCount } }
  *   grace   : the order situation at slot end (one object, or a list for several grace periods)
  *   events  : what happens, in time order
  *   expect  : values to check — "=..." strings are formulas over the §2 values
+ *   story   : one or two plain sentences shown in the scenario player
  *
  * Formula names are the §2 keys (e.g. in_slot_rate_paise_per_km) plus
  * insurance_excess_paise, cancel_warning_window_minutes, return_deadline_buffer_minutes.
- * Add a scenario by copying one below. The team can export them as JSON from the Tests tab.
+ * Pool scenarios (kind: "pool") play bookings and queue assignment for several riders.
+ * Add a scenario by copying one below. Every scenario is a test (Tests tab,
+ * `node tests/run.mjs`) and can be watched on the map (Simulate → Scenarios).
  */
 (function (root) {
   'use strict';
@@ -18,12 +21,275 @@
   const TB = 'grace_time_buffer_minutes';
   const KB = 'grace_km_buffer';
   const OTP = 'overtime_km_phase_minutes';
+  // Overtime landmarks for a 18:00–19:00 slot whose grace is "12 min to the hub":
+  const BREACH = `19*60+12+${TB}`; // grace time runs out
+  const OTS = `${BREACH}+${OTP}`; // per-minute phase starts
 
   const scenarios = [
-    // ---------------- Grace & overtime ----------------
+    // ================================================================ Booking & queue
+    {
+      id: 'pool-priority-queue', kind: 'pool', group: 'Booking & queue',
+      title: '3+ riders get direct reservations; 1–2 slot riders queue; late 3+ goes to the top',
+      story: 'Two scooters, four riders. Arun and Dinesh book 3+ EV slots early and get direct spots. Bala books one slot and must queue. Chitra books 3+ after the cutoff and jumps to the top of the queue, so she gets the scooter that frees up.',
+      rules: ['§3.2', '§3.4'],
+      scooters: 2,
+      events: [
+        { t: '08:00', type: 'book', rider: 'A', slots: ['11:00', '12:00', '13:00', '14:00', '18:00', '19:00', '20:00', '21:00'] },
+        { t: '08:05', type: 'book', rider: 'B', slots: ['12:00'] },
+        { t: '08:10', type: 'book', rider: 'D', slots: ['12:00', '13:00', '19:00', '20:00'] },
+        { t: '=12*60-priority_cutoff_minutes', type: 'assign', slot: '12:00' },
+        { t: '=12*60-priority_cutoff_minutes+30', type: 'book', rider: 'C', slots: ['12:00', '13:00', '19:00', '20:00'] },
+        { t: '=12*60-priority_cutoff_minutes+40', type: 'release', rider: 'A', hours: 'all', why: 'cancels the day' },
+        { t: '=12*60-priority_cutoff_minutes+40', type: 'assign', slot: '12:00' },
+      ],
+      expect: {
+        'bookings.A': 'RESERVED', 'bookings.B': 'QUEUED', 'bookings.D': 'RESERVED', 'bookings.C': 'QUEUED',
+        'top.C': true, assigned: ['C'], 'queuePos.B': 1,
+      },
+    },
+    {
+      id: 'pool-full-3plus', kind: 'pool', group: 'Booking & queue',
+      title: 'Pool full: a 3+ rider booking before the cutoff waits in the normal queue',
+      story: 'Only one scooter. Arun takes it with a direct reservation. Dinesh also books 4 EV slots before the cutoff, but there is no free spot, so he joins the queue in booking order, not at the top.',
+      rules: ['§3.2', '§3.3'],
+      scooters: 1,
+      events: [
+        { t: '08:00', type: 'book', rider: 'A', slots: ['12:00', '13:00', '19:00', '20:00'] },
+        { t: '08:10', type: 'book', rider: 'D', slots: ['12:00', '13:00', '19:00', '20:00'] },
+      ],
+      expect: { 'bookings.A': 'RESERVED', 'bookings.D': 'QUEUED', 'top.D': false, 'queuePos.D': 1 },
+    },
+    {
+      id: 'pool-upgrade', kind: 'pool', group: 'Booking & queue',
+      title: 'Reaching 3 EV slots converts queued slots into direct reservations',
+      story: 'Bala books two EV slots and goes to the queue. Twenty minutes later he adds a third EV slot. He is now a 3+ rider before the cutoff, so his queued slots become a direct reservation.',
+      rules: ['§3.2'],
+      scooters: 2,
+      events: [
+        { t: '08:00', type: 'book', rider: 'B', slots: ['12:00', '13:00'] },
+        { t: '08:20', type: 'book', rider: 'B', slots: ['19:00'], add: true },
+      ],
+      expect: { 'bookings.B': 'RESERVED', 'queuePos.B': null },
+    },
+    {
+      id: 'pool-downgrade', kind: 'pool', group: 'Booking & queue',
+      title: 'Cancelling down to 2 EV slots releases the reservation to the queue',
+      story: 'Arun holds the only scooter with 3 EV slots. He cancels one, which drops him to 2. His reservation goes back to the queue, behind Bala who queued earlier, and Bala gets the scooter at the cutoff.',
+      rules: ['§3.2', '§3.4'],
+      scooters: 1,
+      events: [
+        { t: '08:00', type: 'book', rider: 'A', slots: ['12:00', '13:00', '14:00'] },
+        { t: '08:05', type: 'book', rider: 'B', slots: ['12:00'] },
+        { t: '09:00', type: 'cancel', rider: 'A', slots: ['14:00'] },
+        { t: '=12*60-priority_cutoff_minutes', type: 'assign', slot: '12:00' },
+      ],
+      expect: { 'downgraded.A': true, 'bookings.A': 'QUEUED', assigned: ['B'], 'queuePos.A': 1 },
+    },
+    {
+      id: 'pool-online-skipped', kind: 'pool', group: 'Booking & queue',
+      title: 'After the slot starts, a freed EV skips queued riders who are already online',
+      story: 'The 12:00 slot has started. Bala (first in the queue) is already delivering on his own bike. When Arun frees the scooter at 12:10, it goes to Chitra, the next queued rider who is not yet online.',
+      rules: ['§3.4'],
+      scooters: 1,
+      events: [
+        { t: '08:00', type: 'book', rider: 'A', slots: ['11:00', '12:00', '13:00', '14:00'] },
+        { t: '08:05', type: 'book', rider: 'B', slots: ['12:00'] },
+        { t: '08:06', type: 'book', rider: 'C', slots: ['12:00'] },
+        { t: '=12*60-priority_cutoff_minutes', type: 'assign', slot: '12:00' },
+        { t: '12:10', type: 'release', rider: 'A', hours: 'all', why: 'leaves early' },
+        { t: '12:10', type: 'assign', slot: '12:00', online: ['B'] },
+      ],
+      expect: { assigned: ['C'], 'queuePos.B': 1, 'bookings.C': 'QUEUED' },
+    },
+    {
+      id: 'booking-rejected', kind: 'pool', group: 'Booking & queue',
+      title: 'Booking is rejected while the rider has an EV ban or an invalid licence',
+      story: 'Eswar is serving an EV ban and Farook’s licence has expired, so Wangoz.EV rejects their EV bookings (they can still book without EV). Gopi books normally and is queued.',
+      rules: ['§3.3', '§10.3', '§13'],
+      scooters: 2,
+      events: [
+        { t: '08:00', type: 'book', rider: 'E', slots: ['12:00', '13:00', '19:00'], banned: true },
+        { t: '08:02', type: 'book', rider: 'F', slots: ['12:00'], licenceValid: false },
+        { t: '08:04', type: 'book', rider: 'G', slots: ['12:00'] },
+      ],
+      expect: { 'bookings.E': 'REJECTED', 'bookings.F': 'REJECTED', 'bookings.G': 'QUEUED' },
+    },
+
+    // ================================================================ Unlock
+    {
+      id: 'unlock-early-window', group: 'Unlock',
+      title: 'Unlock opens exactly at slot start − early unlock minutes',
+      story: 'The rider arrives at the hub a little too early and the app refuses. Five minutes later the early-unlock window opens and the scooter unlocks at the in-slot rate.',
+      rules: ['§3.5', '§5.2'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [
+        { t: '=12*60-early_unlock_minutes-5', type: 'unlock' },
+        { t: '=12*60-early_unlock_minutes', type: 'unlock' },
+      ],
+      expect: { unlockOk: [false, true], unlockFailures: ['WINDOW'] },
+    },
+    {
+      id: 'unlock-late-window', group: 'Unlock',
+      title: 'Too late: after the no-show deadline the unlock is refused and the reservation expires',
+      story: 'The rider turns up one minute after slot start + no-show minutes. The unlock is refused, the reservation becomes EXPIRED_NO_SHOW and the rider gets an EV warning.',
+      rules: ['§3.5', '§10.2'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [
+        { t: '=12*60+no_show_minutes+1', type: 'unlock' },
+        { t: '=12*60+no_show_minutes+1', type: 'noShow', slot: 0 },
+      ],
+      expect: { unlockOk: [false], unlockFailures: ['WINDOW'], reservationStates: ['EXPIRED_NO_SHOW'], warnings: ['EV'] },
+    },
+    {
+      id: 'unlock-late-assignment', group: 'Unlock',
+      title: 'Late queue assignment: the no-show timer runs from the assignment, not the slot start',
+      story: 'A scooter frees up at 12:20 and is assigned to a queued rider. Their no-show deadline is assignment + no-show minutes, so they can still unlock at 12:45 without a warning.',
+      rules: ['§3.4', '§3.5'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      grace: { stage: 'none', posToHubKm: 1, posToHubMin: 3 },
+      events: [
+        { t: '12:20', type: 'assigned', slot: 0 },
+        { t: '=12*60+no_show_minutes+1', type: 'noShow', slot: 0 },
+        { t: '=12*60+20+no_show_minutes-5', type: 'unlock' },
+        { type: 'drive', from: '=12*60+20+no_show_minutes-5', to: '13:00', km: 5 },
+        { type: 'drive', from: '13:00', to: '13:04', km: 1 },
+        { t: '13:04', type: 'endRide' },
+      ],
+      expect: { unlockOk: [true], warningCount: 0, reservationStates: ['CONSUMED'], tripCostPaise: `=6*${IN}` },
+    },
+    {
+      id: 'unlock-vehicle-checks', group: 'Unlock',
+      title: 'Vehicle pre-checks: status, hub geofence and telemetry must all pass',
+      story: 'The rider tries three scooters: one is in maintenance, one is parked just outside the geofence, one has lost its telemetry. The fourth passes every check and unlocks.',
+      rules: ['§5.1'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [
+        { t: '=12*60-early_unlock_minutes+1', type: 'unlock', scooter: { status: 'MAINTENANCE' } },
+        { t: '=12*60-early_unlock_minutes+2', type: 'unlock', scooter: { inGeofence: false } },
+        { t: '=12*60-early_unlock_minutes+3', type: 'unlock', scooter: { telemetryOnline: false } },
+        { t: '=12*60-early_unlock_minutes+4', type: 'unlock' },
+      ],
+      expect: { unlockOk: [false, false, false, true], unlockFailures: ['STATUS', 'GEOFENCE', 'TELEMETRY'], trips: 1 },
+    },
+    {
+      id: 'unlock-rider-checks', group: 'Unlock',
+      title: 'Rider pre-checks: licence, EV terms and the live Wangoz slot check',
+      story: 'First the licence check fails (expired), then the rider has not accepted the EV terms, then Wangoz says the slot is no longer valid. Once all three are fixed, the unlock goes through.',
+      rules: ['§5.2', '§13', '§12.4'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [
+        { t: '=12*60-early_unlock_minutes+1', type: 'unlock', rider: { licenceValid: false } },
+        { t: '=12*60-early_unlock_minutes+2', type: 'unlock', rider: { termsAccepted: false } },
+        { t: '=12*60-early_unlock_minutes+3', type: 'unlock', wangozSlotValid: false },
+        { t: '=12*60-early_unlock_minutes+4', type: 'unlock' },
+      ],
+      expect: { unlockOk: [false, false, false, true], unlockFailures: ['LICENCE', 'TERMS', 'WANGOZ_SLOT'] },
+    },
+    {
+      id: 'unlock-unpaid-limit', group: 'Unlock',
+      title: 'Unpaid limit = earnings share + deposit; checked at unlock',
+      story: 'The rider’s unsettled EV balance is ₹1 over the allowed amount, so unlock is refused. With ₹1 less owed, it is allowed.',
+      rules: ['§11.2'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [
+        { t: '11:55', type: 'unlock', money: { weeklyUnpaidEarningsPaise: 400000, unsettledEvPaise: '=unpaid_limit_earnings_pct/100*400000+security_deposit_paise+100' } },
+        { t: '11:56', type: 'unlock', money: { weeklyUnpaidEarningsPaise: 400000, unsettledEvPaise: '=unpaid_limit_earnings_pct/100*400000+security_deposit_paise-100' } },
+      ],
+      expect: {
+        unlockOk: [false, true], unlockFailures: ['UNPAID_LIMIT'],
+        allowedPaise: '=unpaid_limit_earnings_pct/100*400000+security_deposit_paise',
+      },
+    },
+    {
+      id: 'unlock-new-rider', group: 'Unlock',
+      title: 'New rider with ₹0 earnings can still start (deposit cushion)',
+      story: 'A brand-new rider has no Wangoz earnings yet. The deposit alone is enough cushion for the unlock check.',
+      rules: ['§11.2'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [{ t: '11:55', type: 'unlock', money: { weeklyUnpaidEarningsPaise: 0, unsettledEvPaise: 0 } }],
+      expect: { unlockOk: [true], allowedPaise: '=security_deposit_paise' },
+    },
+    {
+      id: 'unlock-deposit-topup', group: 'Unlock',
+      title: 'A pending deposit top-up shrinks the unlock limit until it is restored',
+      story: 'Last week ₹300 of the deposit was used for a shortfall. Until it is topped up, the allowed balance is ₹300 lower and the unlock is refused. Once the deposit is back to full, the same rider can unlock.',
+      rules: ['§11.3', '§11.2'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [
+        { t: '11:55', type: 'unlock', money: { weeklyUnpaidEarningsPaise: 100000, unsettledEvPaise: '=unpaid_limit_earnings_pct/100*100000+security_deposit_paise-15000', depositAvailablePaise: '=security_deposit_paise-30000' } },
+        { t: '11:56', type: 'unlock', money: { weeklyUnpaidEarningsPaise: 100000, unsettledEvPaise: '=unpaid_limit_earnings_pct/100*100000+security_deposit_paise-15000', depositAvailablePaise: '=security_deposit_paise' } },
+      ],
+      expect: { unlockOk: [false, true], unlockFailures: ['UNPAID_LIMIT'], allowedPaise: '=unpaid_limit_earnings_pct/100*100000+security_deposit_paise' },
+    },
+    {
+      id: 'fault-swap-valid', group: 'Unlock',
+      title: 'Valid fault within the swap window → ₹0, no warning, second scooter',
+      story: 'Six minutes after unlocking, the rider reports a fault. Staff confirm it: the first session closes at ₹0 and the rider takes another free scooter.',
+      rules: ['§5.4'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      grace: { stage: 'none', posToHubKm: 2, posToHubMin: 6 },
+      events: [
+        { t: '11:52', type: 'unlock' },
+        { type: 'drive', from: '11:52', to: '11:58', km: 1 },
+        { t: '11:58', type: 'faultSwap', valid: true },
+        { t: '12:00', type: 'unlock' },
+        { type: 'drive', from: '12:00', to: '13:00', km: 15 },
+        { type: 'drive', from: '13:00', to: '13:08', km: 2 },
+        { t: '13:08', type: 'endRide' },
+      ],
+      expect: { trips: 2, tripCosts: [0, `=17*${IN}`], warningCount: 0 },
+    },
+    {
+      id: 'fault-swap-no-scooter', group: 'Unlock',
+      title: 'Valid fault but no other scooter free → own vehicle now, top of the queue next slot',
+      story: 'The fault is real, so the session closes at ₹0, but every other scooter is out. The rider works this slot on their own bike and gets top-of-queue priority for their next EV slot.',
+      rules: ['§5.4', '§3.4'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [
+        { t: '11:52', type: 'unlock' },
+        { type: 'drive', from: '11:52', to: '11:58', km: 1 },
+        { t: '11:58', type: 'faultSwap', valid: true, noScooterFree: true },
+      ],
+      expect: { trips: 1, tripCosts: [0], topOfQueueNext: true, warningCount: 0 },
+    },
+    {
+      id: 'fault-swap-false', group: 'Unlock',
+      title: 'False fault report → EV warning, trip continues',
+      story: 'The rider reports a fault, but staff find nothing wrong. That is a false fault report: EV warning, and the same trip keeps running.',
+      rules: ['§5.4', '§10.2'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      grace: { stage: 'none', posToHubKm: 1.5, posToHubMin: 5 },
+      events: [
+        { t: '11:55', type: 'unlock' },
+        { type: 'drive', from: '11:55', to: '12:00', km: 1 },
+        { t: '12:00', type: 'faultSwap', valid: false },
+        { type: 'drive', from: '12:00', to: '13:00', km: 14 },
+        { type: 'drive', from: '13:00', to: '13:05', km: 1.5 },
+        { t: '13:05', type: 'endRide' },
+      ],
+      expect: { warnings: ['EV'], tripCostPaise: `=16.5*${IN}`, trips: 1 },
+    },
+    {
+      id: 'fault-swap-too-late', group: 'Unlock',
+      title: 'Fault reported after the swap window → no swap; it becomes a breakdown',
+      story: 'The rider notices a problem a few minutes after the swap window has closed. The swap is refused, so they report a breakdown: billing stops at once and, back online in time, there is no warning.',
+      rules: ['§5.4', '§9.1'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [
+        { t: '11:55', type: 'unlock' },
+        { type: 'drive', from: '11:55', to: '=11*60+55+swap_window_minutes+3', km: 2 },
+        { t: '=11*60+55+swap_window_minutes+3', type: 'faultSwap', valid: true },
+        { type: 'drive', from: '=11*60+55+swap_window_minutes+3', to: '12:20', km: 5 },
+        { t: '12:20', type: 'breakdown', choice: 'continue', backOnlineAfterMin: 10 },
+      ],
+      expect: { swapRejected: 1, trips: 1, stopReason: 'BREAKDOWN', tripCostPaise: `=7*${IN}`, warningCount: 0 },
+    },
+
+    // ================================================================ Grace & overtime
     {
       id: 'grace-return-ok', group: 'Grace & overtime',
       title: '1–2 slot rider returns within grace',
+      story: 'The slot ends with no active order, 3 km from the hub. The rider rides straight back inside the grace limits and pays only the in-slot rate.',
       rules: ['§4.2', '§6.2'],
       rider: { type: '1to2' }, slots: [['12:00', '13:00']],
       grace: { stage: 'none', posToHubKm: 3, posToHubMin: 9 },
@@ -41,6 +307,7 @@
     {
       id: 'grace-km-breach', group: 'Grace & overtime',
       title: 'Grace km limit crossed → overtime km rate + EV warning',
+      story: 'After the slot the rider takes a long detour and rides more than the grace km allowance. Every km past the limit is billed at the overtime rate, and the breach is an EV warning.',
       rules: ['§6.2', '§6.4', '§10.2'],
       rider: { type: '1to2' }, slots: [['12:00', '13:00']],
       grace: { stage: 'none', posToHubKm: 2, posToHubMin: 6 },
@@ -58,6 +325,7 @@
     {
       id: 'grace-time-ladder', group: 'Grace & overtime',
       title: 'Grace time runs out → km overtime, then per-minute until the admin immobilises (only when stationary)',
+      story: 'The rider goes home instead of returning. The grace time runs out (overtime km rate), then the per-minute rate starts. The admin tries to immobilise while the scooter is moving and is blocked by the safety rule, then succeeds once it stops.',
       rules: ['§6.4', '§17'],
       rider: { type: '1to2' }, slots: [['18:00', '19:00']],
       grace: { stage: 'none', posToHubKm: 4, posToHubMin: 12 },
@@ -81,6 +349,7 @@
     {
       id: 'grace-to-customer', group: 'Grace & overtime',
       title: 'Slot ends with order picked up → grace covers customer route + return',
+      story: 'The slot ends while the rider is carrying food to a customer. Grace covers finishing that delivery and riding back, plus the buffers.',
       rules: ['§6.2'],
       rider: { type: '1to2' }, slots: [['20:00', '21:00']],
       grace: { stage: 'to_customer', toCustKm: 2.5, custToHubKm: 3.5, remainingDeliveryMin: 8, custToHubMin: 10 },
@@ -98,6 +367,7 @@
     {
       id: 'grace-restaurant-delay', group: 'Grace & overtime',
       title: 'Restaurant delay extends the grace time',
+      story: 'The slot ends while the rider waits at a restaurant. Wangoz reports the food will be 20 minutes late, so the grace time is extended by 20 minutes and the late return is not a breach.',
       rules: ['§6.2'],
       rider: { type: '1to2' }, slots: [['13:00', '14:00']],
       grace: { stage: 'at_restaurant', toRestaurantKm: 0, restToCustKm: 3, custToHubKm: 3, remainingDeliveryMin: 15, custToHubMin: 9 },
@@ -117,6 +387,7 @@
     {
       id: 'three-plus-break', group: 'Grace & overtime',
       title: '3+ rider keeps the scooter through the break; grace only after the last slot',
+      story: 'A 3+ rider works a lunch block, rides home for the break on the same EV (billed at the in-slot rate) and comes back for the evening slot. Grace starts only after the last slot of the day.',
       rules: ['§4.1', '§6.1'],
       rider: { type: '3plus' }, slots: [['11:00', '12:00'], ['12:00', '13:00'], ['13:00', '14:00'], ['18:00', '19:00']],
       grace: { stage: 'none', posToHubKm: 3, posToHubMin: 9 },
@@ -136,8 +407,83 @@
       },
     },
     {
-      id: 'hub-idle-autoend', group: 'Grace & overtime',
+      id: 'one-two-each-slot', group: 'Grace & overtime',
+      title: '1–2 slot rider must return after each slot, even with a gap before the next',
+      story: 'A rider with two separate EV slots returns the scooter after lunch and collects one again in the evening: two trips, each with its own grace.',
+      rules: ['§4.2', '§6.1'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00'], ['19:00', '20:00']],
+      grace: [{ stage: 'none', posToHubKm: 2, posToHubMin: 6 }, { stage: 'none', posToHubKm: 3, posToHubMin: 9 }],
+      events: [
+        { t: '11:55', type: 'unlock', slot: 0 },
+        { type: 'drive', from: '11:55', to: '13:00', km: 12 },
+        { type: 'drive', from: '13:00', to: '13:08', km: 2 },
+        { t: '13:08', type: 'endRide' },
+        { t: '18:55', type: 'unlock', slot: 1 },
+        { type: 'drive', from: '18:55', to: '20:00', km: 14 },
+        { type: 'drive', from: '20:00', to: '20:10', km: 3 },
+        { t: '20:10', type: 'endRide' },
+      ],
+      expect: { trips: 2, tripCosts: [`=14*${IN}`, `=17*${IN}`], warningCount: 0, graceCount: 1 },
+    },
+
+    // ================================================================ Ending a ride
+    {
+      id: 'billing-stops-at-tap', group: 'Ending a ride',
+      title: 'Billing stops at the End Ride tap, not when staff confirm the key',
+      story: 'A late rider comes back during the per-minute overtime phase and taps End Ride. Staff take 15 minutes to mark “Key received”, but those minutes are not billed.',
+      rules: ['§8.1', '§14.1', '§6.4'],
+      rider: { type: '1to2' }, slots: [['18:00', '19:00']],
+      grace: { stage: 'none', posToHubKm: 4, posToHubMin: 12 },
+      events: [
+        { t: '17:55', type: 'unlock' },
+        { type: 'drive', from: '17:55', to: '19:00', km: 20 },
+        { type: 'drive', from: '19:00', to: '19:10', km: 2 },
+        { type: 'wait', from: '19:10', to: `=${OTS}+4` },
+        { type: 'drive', from: `=${OTS}+4`, to: `=${OTS}+10`, km: 2 },
+        { t: `=${OTS}+10`, type: 'endRide', staffAt: `=${OTS}+25` },
+      ],
+      expect: { 'seg.OVERTIME_TIME_MIN': 10, tripCostPaise: `=22*${IN} + 10*${OTT}`, warnings: ['EV'], tripPhase: 'CLOSED' },
+    },
+    {
+      id: 'gps-photo-end', group: 'Ending a ride',
+      title: 'GPS can’t confirm the hub → photo of the parked scooter; billing stops at the photo',
+      story: 'The rider is back at the hub but GPS can’t confirm it. They submit a photo of the parked scooter. Billing stops at that moment and staff confirm a few minutes later.',
+      rules: ['§8.2'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      grace: { stage: 'none', posToHubKm: 2, posToHubMin: 6 },
+      events: [
+        { t: '11:55', type: 'unlock' },
+        { type: 'drive', from: '11:55', to: '13:00', km: 14 },
+        { type: 'drive', from: '13:00', to: '13:08', km: 2 },
+        { t: '13:08', type: 'endRidePhoto' },
+        { t: '13:12', type: 'staffConfirm' },
+      ],
+      expect: { stopReason: 'END_RIDE_PHOTO', billingStop: '13:08', tripCostPaise: `=16*${IN}`, tripPhase: 'CLOSED' },
+    },
+    {
+      id: 'gps-photo-rejected', group: 'Ending a ride',
+      title: 'Photo rejected by staff → billing resumes until a proper End Ride',
+      story: 'A late rider in the per-minute phase submits a photo, but staff reject it because the scooter is not in a bay. Billing resumes from the rejection, the rider re-parks and taps End Ride. The minutes waiting for staff are not billed (undecided rule A12).',
+      rules: ['§8.2', '§6.4'],
+      rider: { type: '1to2' }, slots: [['18:00', '19:00']],
+      grace: { stage: 'none', posToHubKm: 4, posToHubMin: 12 },
+      events: [
+        { t: '17:55', type: 'unlock' },
+        { type: 'drive', from: '17:55', to: '19:00', km: 20 },
+        { type: 'drive', from: '19:00', to: '19:10', km: 2 },
+        { type: 'wait', from: '19:10', to: `=${OTS}+2` },
+        { type: 'drive', from: `=${OTS}+2`, to: `=${OTS}+6`, km: 2 },
+        { t: `=${OTS}+6`, type: 'endRidePhoto' },
+        { t: `=${OTS}+10`, type: 'photoRejected' },
+        { type: 'drive', from: `=${OTS}+10`, to: `=${OTS}+12`, km: 0.1 },
+        { t: `=${OTS}+12`, type: 'endRide' },
+      ],
+      expect: { 'seg.OVERTIME_TIME_MIN': 8, tripCostPaise: `=22*${IN} + 8*${OTT}`, stopReason: 'END_RIDE', assumptions: ['A12'] },
+    },
+    {
+      id: 'hub-idle-autoend', group: 'Ending a ride',
       title: 'Forgotten End Ride → auto-end, billed only until the scooter stopped',
+      story: 'The rider parks at the hub and walks off without tapping End Ride. After the idle time the trip ends by itself, billed only up to when the scooter stopped. The rider gets a notification, not a warning.',
       rules: ['§8.3'],
       rider: { type: '1to2' }, slots: [['12:00', '13:00']],
       grace: { stage: 'none', posToHubKm: 2, posToHubMin: 6 },
@@ -153,79 +499,52 @@
         tripCostPaise: `=16*${IN}`, warningCount: 0, stopReason: 'HUB_IDLE_AUTOEND', billingStop: '13:08', assumptions: ['A3'],
       },
     },
-
-    // ---------------- Unlock ----------------
     {
-      id: 'unlock-early-window', group: 'Unlock',
-      title: 'Unlock opens exactly at slot start − early unlock minutes',
-      rules: ['§3.5', '§5.2'],
-      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      id: 'autoend-not-in-break', group: 'Ending a ride',
+      title: 'Hub idle auto-end never fires during a 3+ rider’s break',
+      story: 'A 3+ rider parks the EV at the hub during their afternoon break. Even after the idle time, the trip does not auto-end, because they keep the scooter for the evening slot. It ends normally after the last slot.',
+      rules: ['§8.3', '§4.1'],
+      rider: { type: '3plus' }, slots: [['11:00', '12:00'], ['12:00', '13:00'], ['18:00', '19:00']],
+      grace: { stage: 'none', posToHubKm: 3, posToHubMin: 9 },
       events: [
-        { t: '=12*60-early_unlock_minutes-5', type: 'unlock' },
-        { t: '=12*60-early_unlock_minutes', type: 'unlock' },
+        { t: '10:55', type: 'unlock' },
+        { type: 'drive', from: '10:55', to: '13:00', km: 30 },
+        { type: 'drive', from: '13:00', to: '13:10', km: 3 },
+        { t: '13:10', type: 'park' },
+        { type: 'wait', from: '13:10', to: '=13*60+10+hub_idle_autoend_minutes+5' },
+        { t: '=13*60+10+hub_idle_autoend_minutes+5', type: 'autoEnd' },
+        { type: 'wait', from: '=13*60+10+hub_idle_autoend_minutes+5', to: '17:45' },
+        { type: 'drive', from: '17:45', to: '19:00', km: 15 },
+        { type: 'drive', from: '19:00', to: '19:10', km: 3 },
+        { t: '19:10', type: 'endRide' },
       ],
-      expect: { unlockOk: [false, true], unlockFailures: ['WINDOW'] },
+      expect: { stopReason: 'END_RIDE', 'seg.BREAK': 6, 'seg.IN_SLOT': 42, 'seg.GRACE': 3, tripCostPaise: `=51*${IN}`, warningCount: 0 },
     },
     {
-      id: 'unlock-unpaid-limit', group: 'Unlock',
-      title: 'Unpaid limit = earnings share + deposit; checked at unlock',
-      rules: ['§11.2'],
-      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
-      events: [
-        { t: '11:55', type: 'unlock', money: { weeklyUnpaidEarningsPaise: 400000, unsettledEvPaise: '=unpaid_limit_earnings_pct/100*400000+security_deposit_paise+100' } },
-        { t: '11:56', type: 'unlock', money: { weeklyUnpaidEarningsPaise: 400000, unsettledEvPaise: '=unpaid_limit_earnings_pct/100*400000+security_deposit_paise-100' } },
-      ],
-      expect: {
-        unlockOk: [false, true], unlockFailures: ['UNPAID_LIMIT'],
-        allowedPaise: '=unpaid_limit_earnings_pct/100*400000+security_deposit_paise',
-      },
-    },
-    {
-      id: 'unlock-new-rider', group: 'Unlock',
-      title: 'New rider with ₹0 earnings can still start (deposit cushion)',
-      rules: ['§11.2'],
-      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
-      events: [{ t: '11:55', type: 'unlock', money: { weeklyUnpaidEarningsPaise: 0, unsettledEvPaise: 0 } }],
-      expect: { unlockOk: [true], allowedPaise: '=security_deposit_paise' },
-    },
-    {
-      id: 'fault-swap-valid', group: 'Unlock',
-      title: 'Valid fault within the swap window → ₹0, no warning, second scooter',
-      rules: ['§5.4'],
+      id: 'parked-then-moves', group: 'Ending a ride',
+      title: 'Parked in the hub but moves again before the idle timer → normal End Ride',
+      story: 'The rider parks at the hub, then moves the scooter to a bay before the idle timer runs out. The auto-end is cancelled and the trip ends with a normal End Ride tap.',
+      rules: ['§8.3', '§8.1'],
       rider: { type: '1to2' }, slots: [['12:00', '13:00']],
       grace: { stage: 'none', posToHubKm: 2, posToHubMin: 6 },
       events: [
-        { t: '11:52', type: 'unlock' },
-        { type: 'drive', from: '11:52', to: '11:58', km: 1 },
-        { t: '11:58', type: 'faultSwap', valid: true },
-        { t: '12:00', type: 'unlock' },
-        { type: 'drive', from: '12:00', to: '13:00', km: 15 },
-        { type: 'drive', from: '13:00', to: '13:08', km: 2 },
-        { t: '13:08', type: 'endRide' },
-      ],
-      expect: { trips: 2, tripCosts: [0, `=17*${IN}`], warningCount: 0 },
-    },
-    {
-      id: 'fault-swap-false', group: 'Unlock',
-      title: 'False fault report → EV warning, trip continues',
-      rules: ['§5.4', '§10.2'],
-      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
-      grace: { stage: 'none', posToHubKm: 1.5, posToHubMin: 5 },
-      events: [
         { t: '11:55', type: 'unlock' },
-        { type: 'drive', from: '11:55', to: '12:00', km: 1 },
-        { t: '12:00', type: 'faultSwap', valid: false },
-        { type: 'drive', from: '12:00', to: '13:00', km: 14 },
-        { type: 'drive', from: '13:00', to: '13:05', km: 1.5 },
-        { t: '13:05', type: 'endRide' },
+        { type: 'drive', from: '11:55', to: '13:00', km: 14 },
+        { type: 'drive', from: '13:00', to: '13:08', km: 2 },
+        { t: '13:08', type: 'park' },
+        { type: 'wait', from: '13:08', to: '13:15' },
+        { t: '13:15', type: 'move' },
+        { type: 'drive', from: '13:15', to: '13:18', km: 0.3 },
+        { t: '13:18', type: 'endRide' },
       ],
-      expect: { warnings: ['EV'], tripCostPaise: `=16.5*${IN}`, trips: 1 },
+      expect: { stopReason: 'END_RIDE', tripCostPaise: `=16.3*${IN}`, warningCount: 0, tripPhase: 'CLOSED' },
     },
 
-    // ---------------- Breakdown, emergency, accident ----------------
+    // ================================================================ Breakdown & emergency
     {
       id: 'breakdown-continue', group: 'Breakdown & emergency',
       title: 'Breakdown → continue, back online in time: billing stops, no warning',
+      story: 'The scooter breaks down mid-slot. Billing stops at once, a rescue is arranged, and the rider is back online within the window, so there is no warning.',
       rules: ['§9.1'],
       rider: { type: '1to2' }, slots: [['12:00', '13:00']],
       events: [
@@ -238,6 +557,7 @@
     {
       id: 'breakdown-continue-late', group: 'Breakdown & emergency',
       title: 'Breakdown → continue, but not back online in time: Both warning',
+      story: 'After a breakdown the rider chooses to continue but does not get back online within the window. The admin is notified and the rider gets a Both warning.',
       rules: ['§9.1', '§10.2'],
       rider: { type: '1to2' }, slots: [['12:00', '13:00']],
       events: [
@@ -250,6 +570,7 @@
     {
       id: 'breakdown-end', group: 'Breakdown & emergency',
       title: 'Breakdown → end session: Wangoz slot cancelled, Both warning',
+      story: 'After a breakdown the rider chooses to stop for the day. The EV session ends and the Wangoz slot is cancelled, which is a Both warning.',
       rules: ['§9.1', '§10.2'],
       rider: { type: '1to2' }, slots: [['12:00', '13:00']],
       events: [
@@ -260,8 +581,22 @@
       expect: { tripCostPaise: `=8*${IN}`, warnings: ['BOTH'], slotCancelled: true },
     },
     {
+      id: 'breakdown-false', group: 'Breakdown & emergency',
+      title: 'False breakdown (technician finds no fault) → treated as a personal emergency',
+      story: 'The rider reports a breakdown and billing stops, but the technician finds nothing wrong with the scooter. It is converted to a personal emergency, which is a Both warning.',
+      rules: ['§9.1', '§10.2'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [
+        { t: '11:55', type: 'unlock' },
+        { type: 'drive', from: '11:55', to: '12:20', km: 8 },
+        { t: '12:20', type: 'breakdown', choice: 'continue', backOnlineAfterMin: '=breakdown_continue_window_minutes-10', falseBreakdown: true },
+      ],
+      expect: { tripCostPaise: `=8*${IN}`, warnings: ['BOTH'] },
+    },
+    {
       id: 'emergency-return', group: 'Breakdown & emergency',
       title: 'Personal emergency → billing stops, return is unbilled, Both warning',
+      story: 'The rider has a family emergency mid-slot. They end the session (billing stops, Wangoz slot ends) and ride the scooter back to the hub unbilled.',
       rules: ['§9.2'],
       rider: { type: '1to2' }, slots: [['18:00', '19:00']],
       events: [
@@ -274,8 +609,65 @@
       expect: { tripCostPaise: `=10*${IN}`, 'seg.UNBILLED_KM': 3, warnings: ['BOTH'], slotCancelled: true, tripPhase: 'CLOSED' },
     },
     {
-      id: 'damage-second', group: 'Breakdown & emergency',
+      id: 'emergency-late-return', group: 'Breakdown & emergency',
+      title: 'Personal emergency, returned after the deadline → admin alert only, no extra charge',
+      story: 'After an emergency end the rider should be back within route time + 15 minutes. They arrive late: the admin gets an alert, but there is no extra charge.',
+      rules: ['§9.2'],
+      rider: { type: '1to2' }, slots: [['18:00', '19:00']],
+      events: [
+        { t: '17:55', type: 'unlock' },
+        { type: 'drive', from: '17:55', to: '18:40', km: 10 },
+        { t: '18:40', type: 'emergency', canReturn: true, routeMinToHub: 10 },
+        { type: 'drive', from: '18:40', to: '19:20', km: 3 },
+        { t: '19:20', type: 'arriveHub' },
+      ],
+      expect: { adminAlerts: 1, tripCostPaise: `=10*${IN}`, 'seg.UNBILLED_KM': 3, warnings: ['BOTH'], assumptions: ['A8'] },
+    },
+    {
+      id: 'emergency-no-return', group: 'Breakdown & emergency',
+      title: 'Personal emergency, rider can’t bring the scooter back → admin pickup',
+      story: 'The rider ends the session for an emergency and cannot return the scooter. Billing stops, the admin arranges a pickup, and it is a Both warning.',
+      rules: ['§9.2'],
+      rider: { type: '1to2' }, slots: [['18:00', '19:00']],
+      events: [
+        { t: '17:55', type: 'unlock' },
+        { type: 'drive', from: '17:55', to: '18:40', km: 10 },
+        { t: '18:40', type: 'emergency', canReturn: false },
+      ],
+      expect: { tripCostPaise: `=10*${IN}`, warnings: ['BOTH'], tripPhase: 'CLOSED', slotCancelled: true },
+    },
+    {
+      id: 'admin-force-end', group: 'Breakdown & emergency',
+      title: 'Admin force-ends a stuck session at the scooter’s current location',
+      story: 'A session is stuck (app or tracker problem). The admin force-ends it remotely; billing stops there and the scooter is marked for rescue.',
+      rules: ['§9.4'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [
+        { t: '11:55', type: 'unlock' },
+        { type: 'drive', from: '11:55', to: '12:40', km: 9 },
+        { t: '12:40', type: 'forceEnd' },
+      ],
+      expect: { tripPhase: 'FORCE_ENDED', stopReason: 'FORCE_ENDED', tripCostPaise: `=9*${IN}` },
+    },
+
+    // ================================================================ Damage, theft & fines
+    {
+      id: 'damage-first', group: 'Damage, theft & fines',
+      title: '1st rider-caused damage → free (lifetime allowance), billing stops at the report',
+      story: 'The rider has a small accident that is their fault. Billing stops at the report and the admin reviews it. As their first ever incident, it is covered and they pay nothing extra.',
+      rules: ['§9.3', '§12.1'],
+      rider: { type: '1to2', discipline: { damageCount: 0 } }, slots: [['12:00', '13:00']],
+      events: [
+        { t: '11:55', type: 'unlock' },
+        { type: 'drive', from: '11:55', to: '12:20', km: 8 },
+        { t: '12:20', type: 'accident', riderCaused: true },
+      ],
+      expect: { totalPaise: `=8*${IN}`, warningCount: 0, stopReason: 'ACCIDENT' },
+    },
+    {
+      id: 'damage-second', group: 'Damage, theft & fines',
       title: '2nd rider-caused damage → insurance excess, no warning',
+      story: 'The same kind of accident, but it is the rider’s second. They pay the insurance excess (insurance covers the rest). It is not a warning.',
       rules: ['§9.3', '§12.1'],
       rider: { type: '1to2', discipline: { damageCount: 1 } }, slots: [['12:00', '13:00']],
       events: [
@@ -285,11 +677,43 @@
       ],
       expect: { totalPaise: `=8*${IN} + insurance_excess_paise`, warningCount: 0, assumptions: ['A5'] },
     },
+    {
+      id: 'theft', group: 'Damage, theft & fines',
+      title: 'Theft reported → billing stops; no rider liability with an FIR and the key',
+      story: 'The scooter is stolen during a delivery stop. The rider reports it, billing stops, police get live tracking, and the admin immobilises it once it is stationary. With an FIR filed and the key returned, the rider owes nothing for the scooter.',
+      rules: ['§12.2', '§17'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [
+        { t: '11:55', type: 'unlock' },
+        { type: 'drive', from: '11:55', to: '12:20', km: 8 },
+        { t: '12:20', type: 'theft' },
+      ],
+      expect: { tripCostPaise: `=8*${IN}`, totalPaise: `=8*${IN}`, stopReason: 'THEFT', warningCount: 0 },
+    },
+    {
+      id: 'fine-ev-warning', group: 'Damage, theft & fines',
+      title: 'Traffic fine → rider pays in full + EV warning',
+      story: 'The admin finds an e-challan on the government portal and matches it to this rider’s trip. The rider pays the full fine through settlement, and it counts as an EV warning.',
+      rules: ['§12.3'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [{ t: '16:00', type: 'fine', amountPaise: 50000 }],
+      expect: { totalPaise: 50000, warnings: ['EV'] },
+    },
+    {
+      id: 'fine-no-session', group: 'Damage, theft & fines',
+      title: 'Fine at a time with no active session → company responsibility',
+      story: 'An e-challan arrives for a time when nobody had the scooter. No rider pays it and there is no warning.',
+      rules: ['§12.3'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [{ t: '16:00', type: 'fine', amountPaise: 50000, session: false }],
+      expect: { totalPaise: 0, warningCount: 0, companyPaysFinesPaise: 50000 },
+    },
 
-    // ---------------- Warnings & cancellations ----------------
+    // ================================================================ Warnings & cancellations
     {
       id: 'noshow-crosses-limit', group: 'Warnings & cancellations',
       title: 'EV no-show crosses the monthly limit → penalty + EV ban',
+      story: 'The rider already has the maximum warnings this month and does not collect their reserved EV. That no-show crosses the limit: penalty plus an EV ban, so their evening unlock is refused.',
       rules: ['§3.5', '§10.1', '§10.3'],
       rider: { type: '1to2', discipline: { monthCount: '=monthly_warning_limit' } },
       slots: [['12:00', '13:00'], ['18:00', '19:00']],
@@ -304,8 +728,20 @@
       },
     },
     {
+      id: 'noshow-waiting-at-hub', group: 'Warnings & cancellations',
+      title: 'Rider waiting at the hub but no scooter physically free → expires without a warning',
+      story: 'The rider is at the hub on time, but the previous rider is late and no scooter is physically there. The reservation expires at the deadline, but it is not the rider’s fault, so there is no warning (undecided rule A11).',
+      rules: ['§3.5'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      events: [
+        { t: '=12*60+no_show_minutes+1', type: 'noShow', slot: 0, atHub: true },
+      ],
+      expect: { reservationStates: ['EXPIRED_NO_SHOW'], warningCount: 0, assumptions: ['A11'] },
+    },
+    {
       id: 'cancel-both-crosses', group: 'Warnings & cancellations',
       title: 'Late cancellation with EV crosses the limit → penalty + ban + no incentive',
+      story: 'One hour before the slot, a rider already at the limit cancels a slot that had an EV reserved. That is one Both warning, and it crosses the limit: penalty, EV ban and no incentive the next day.',
       rules: ['§3.6', '§10.2', '§10.3'],
       rider: { type: '1to2', discipline: { monthCount: '=monthly_warning_limit' } },
       slots: [['12:00', '13:00']],
@@ -318,6 +754,7 @@
     {
       id: 'cancel-wangoz-crosses', group: 'Warnings & cancellations',
       title: 'Late cancellation without EV crosses the limit → only no incentive',
+      story: 'The same late cancellation, but no EV was reserved. It is a Wangoz warning, so crossing the limit only removes the next day’s incentive.',
       rules: ['§10.2', '§10.3'],
       rider: { type: '1to2', discipline: { monthCount: '=monthly_warning_limit' } },
       slots: [['12:00', '13:00']],
@@ -327,6 +764,7 @@
     {
       id: 'cancel-early-free', group: 'Warnings & cancellations',
       title: 'Early cancellations: free up to the monthly allowance, then a warning',
+      story: 'Cancelling more than 2 h ahead is free a few times a month. This rider uses the last free one, then cancels again, which is a warning (undecided rule A2 decides the category).',
       rules: ['§10.2'],
       rider: { type: '1to2', discipline: { earlyCancels: '=free_early_cancellations_per_month-1' } },
       slots: [['12:00', '13:00'], ['19:00', '20:00']],
@@ -339,6 +777,7 @@
     {
       id: 'cancel-midday-3plus', group: 'Warnings & cancellations',
       title: '3+ rider cancels mid-day → cancellation grace, then overtime km rate',
+      story: 'A 3+ rider cancels the rest of their day at 12:30 while holding the scooter. They get a short cancellation grace at the in-slot rate, then the overtime km rate until they return it.',
       rules: ['§4.3', '§3.6'],
       rider: { type: '3plus' }, slots: [['11:00', '12:00'], ['12:00', '13:00'], ['13:00', '14:00'], ['18:00', '19:00']],
       events: [
@@ -352,18 +791,58 @@
       expect: { tripCostPaise: `=24*${IN} + 3*${OTK}`, warnings: ['BOTH'], assumptions: ['A1', 'A9'] },
     },
     {
-      id: 'fine-ev-warning', group: 'Warnings & cancellations',
-      title: 'Traffic fine → rider pays in full + EV warning',
-      rules: ['§12.3'],
-      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
-      events: [{ t: '16:00', type: 'fine', amountPaise: 50000 }],
-      expect: { totalPaise: 50000, warnings: ['EV'] },
+      id: 'consequence-once', group: 'Warnings & cancellations',
+      title: 'The consequence applies once a month; later warnings only add to the lifetime count',
+      story: 'A rider at the monthly limit gets two traffic fines in one day. The first crosses the limit (penalty + ban). The second only adds to the lifetime count, with no second penalty.',
+      rules: ['§10.1', '§10.3'],
+      rider: { type: '1to2', discipline: { monthCount: '=monthly_warning_limit' } },
+      slots: [['12:00', '13:00']],
+      events: [
+        { t: '10:00', type: 'fine', amountPaise: 50000 },
+        { t: '15:00', type: 'fine', amountPaise: 50000 },
+      ],
+      expect: { warnings: ['EV', 'EV'], penaltyPaise: '=ev_warning_penalty_paise', totalPaise: '=2*50000+ev_warning_penalty_paise' },
+    },
+    {
+      id: 'blocked-after-lifetime', group: 'Warnings & cancellations',
+      title: 'Lifetime warning threshold reached → block waits for admin; unlock refused',
+      story: 'One warning short of the lifetime threshold, the rider gets a fine. They are now flagged for blocking, pending admin confirmation, and the next unlock is refused.',
+      rules: ['§10.1', '§5.2'],
+      rider: { type: '1to2', discipline: { monthCount: 0, lifetimeCount: '=lifetime_block_threshold-1' } },
+      slots: [['12:00', '13:00']],
+      events: [
+        { t: '10:00', type: 'fine', amountPaise: 50000 },
+        { t: '11:55', type: 'unlock' },
+      ],
+      expect: { blockPending: true, unlockOk: [false], unlockFailures: ['BLOCKED'], warnings: ['EV'] },
     },
 
-    // ---------------- Money ----------------
+    // ================================================================ Money
+    {
+      id: 'rate-lock', group: 'Money',
+      title: 'Rate change mid-trip: the running trip keeps the rate it started with',
+      story: 'At 12:30 the admin raises the in-slot rate by 50 paise. The lunch trip already running keeps the old rate to the end. The evening trip, unlocked after the change, uses the new rate.',
+      rules: ['§2.1', '§2.2'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00'], ['18:00', '19:00']],
+      grace: [{ stage: 'none', posToHubKm: 2, posToHubMin: 6 }, { stage: 'none', posToHubKm: 2, posToHubMin: 6 }],
+      events: [
+        { t: '11:55', type: 'unlock', slot: 0 },
+        { type: 'drive', from: '11:55', to: '12:30', km: 6 },
+        { t: '12:30', type: 'rateChange', set: { in_slot_rate_paise_per_km: `=${IN}+50` } },
+        { type: 'drive', from: '12:30', to: '13:00', km: 4 },
+        { type: 'drive', from: '13:00', to: '13:06', km: 2 },
+        { t: '13:06', type: 'endRide' },
+        { t: '17:55', type: 'unlock', slot: 1 },
+        { type: 'drive', from: '17:55', to: '19:00', km: 10 },
+        { type: 'drive', from: '19:00', to: '19:06', km: 2 },
+        { t: '19:06', type: 'endRide' },
+      ],
+      expect: { tripCosts: [`=12*${IN}`, `=12*(${IN}+50)`] },
+    },
     {
       id: 'settlement-shortfall', group: 'Money',
       title: 'Deductions above earnings → deposit first, rest carried forward, EV blocked',
+      story: 'This week’s EV deductions are bigger than the rider’s earnings. The deposit covers part of the gap, the rest carries forward, and EV access is blocked until it is cleared, so next week’s unlock is refused.',
       rules: ['§11.3', '§11.4'],
       rider: { type: '1to2' }, slots: [['12:00', '13:00']],
       events: [
@@ -377,26 +856,57 @@
         unlockFailures: ['CARRY_FORWARD'],
       },
     },
-
-    // ---------------- Booking & queue ----------------
     {
-      id: 'pool-priority-queue', kind: 'pool', group: 'Booking & queue',
-      title: '3+ riders get direct reservations; 1–2 slot riders queue; late 3+ goes to the top',
-      rules: ['§3.2', '§3.4'],
-      scooters: 2,
+      id: 'settlement-cutoff-split', group: 'Money',
+      title: 'Trip active at the weekly cutoff is split: before → this week, after → next week',
+      story: 'A late-night trip is still running at the Sunday cutoff. The km before the cutoff are settled this week, and the rest of the trip goes into next week’s settlement.',
+      rules: ['§11.4'],
+      rider: { type: '1to2' }, slots: [['23:00', '24:00']],
+      grace: { stage: 'none', posToHubKm: 3, posToHubMin: 9 },
       events: [
-        { t: '08:00', type: 'book', rider: 'A', slots: ['11:00', '12:00', '13:00', '14:00', '18:00', '19:00', '20:00', '21:00'] },
-        { t: '08:05', type: 'book', rider: 'B', slots: ['12:00'] },
-        { t: '08:10', type: 'book', rider: 'D', slots: ['12:00', '13:00', '19:00', '20:00'] },
-        { t: '=12*60-priority_cutoff_minutes', type: 'assign', slot: '12:00' },
-        { t: '=12*60-priority_cutoff_minutes+30', type: 'book', rider: 'C', slots: ['12:00', '13:00', '19:00', '20:00'] },
-        { t: '=12*60-priority_cutoff_minutes+40', type: 'release', rider: 'A', hours: 'all' },
-        { t: '=12*60-priority_cutoff_minutes+40', type: 'assign', slot: '12:00' },
+        { t: '22:55', type: 'unlock' },
+        { type: 'drive', from: '22:55', to: '23:59', km: 12 },
+        { t: '23:59', type: 'cutoff' },
+        { type: 'drive', from: '24:00', to: '24:10', km: 3 },
+        { t: '24:10', type: 'endRide' },
       ],
-      expect: {
-        'bookings.A': 'RESERVED', 'bookings.B': 'QUEUED', 'bookings.D': 'RESERVED', 'bookings.C': 'QUEUED',
-        'top.C': true, assigned: ['C'], 'queuePos.B': 1,
-      },
+      expect: { 'split.thisWeekPaise': `=12*${IN}`, 'split.nextWeekPaise': `=3*${IN}`, tripCostPaise: `=15*${IN}` },
+    },
+    {
+      id: 'dispute-credit', group: 'Money',
+      title: 'Km dispute inside 24 h → credit this week; a dispute after 24 h is not accepted',
+      story: 'The rider disputes 2 km on today’s trip. The admin accepts within the SLA and credits it in this week’s settlement. A second dispute raised more than 24 h after the ride is not accepted.',
+      rules: ['§7.5', '§11.5'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      grace: { stage: 'none', posToHubKm: 2, posToHubMin: 6 },
+      events: [
+        { t: '11:55', type: 'unlock' },
+        { type: 'drive', from: '11:55', to: '13:00', km: 14 },
+        { type: 'drive', from: '13:00', to: '13:08', km: 2 },
+        { t: '13:08', type: 'endRide' },
+        { t: '15:00', type: 'dispute' },
+        { t: '18:00', type: 'disputeResolve', accepted: true, creditPaise: `=2*${IN}` },
+        { t: '=13*60+8+dispute_window_hours*60+60', type: 'dispute' },
+      ],
+      expect: { disputes: ['CREDITED', 'REJECTED_LATE'], disputeWeeks: ['THIS_WEEK', null], creditPaise: `=2*${IN}`, totalPaise: `=14*${IN}`, adminAlerts: 0 },
+    },
+    {
+      id: 'dispute-next-week', group: 'Money',
+      title: 'Dispute resolved after the weekly cutoff → credit goes into next week (and SLA alert)',
+      story: 'A Sunday trip is disputed at 22:00. The week is settled at the cutoff, and the admin only resolves it the next afternoon, past the SLA target. The credit goes into next week’s settlement and an internal alert is raised.',
+      rules: ['§7.5', '§11.4'],
+      rider: { type: '1to2' }, slots: [['12:00', '13:00']],
+      grace: { stage: 'none', posToHubKm: 2, posToHubMin: 6 },
+      events: [
+        { t: '11:55', type: 'unlock' },
+        { type: 'drive', from: '11:55', to: '13:00', km: 14 },
+        { type: 'drive', from: '13:00', to: '13:08', km: 2 },
+        { t: '13:08', type: 'endRide' },
+        { t: '22:00', type: 'dispute' },
+        { t: '23:59', type: 'settle', weeklyEarningsPaise: 150000 },
+        { t: '=24*60+13*60', type: 'disputeResolve', accepted: true, creditPaise: `=2*${IN}` },
+      ],
+      expect: { disputes: ['CREDITED'], disputeWeeks: ['NEXT_WEEK'], adminAlerts: 1 },
     },
   ];
 

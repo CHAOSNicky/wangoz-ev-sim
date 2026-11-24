@@ -4,7 +4,7 @@
  */
 (function () {
   'use strict';
-  const R = window.WRules, E = window.WEngine, T = window.WTests, M = window.WMap, S = window.WSim, MD = window.WMarkdown;
+  const R = window.WRules, E = window.WEngine, T = window.WTests, M = window.WMap, S = window.WSim, MD = window.WMarkdown, P = window.WReplay;
   const COLORS = window.WRender.SEG_COLOR, SCOL = window.WRender.SCOOTER_COLOR;
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
@@ -16,7 +16,11 @@
     sim: null, renderer: null, running: true, speed: 5, selected: null, panel: 'riders',
     logFilter: 'all', logRider: null, edits: {}, results: null, incidents: 'normal', seed: 20261123,
     lastLogLen: 0, toasts: [],
+    mode: 'live', world: null, scnQuery: '', scnSection: 'all', view: '2d', r2d: null, r3d: null, viewPref: null,
   };
+  const VIEW_KEY = 'wangoz-ev-view';
+  const SECTION_NAMES = { 2: 'Rates', 3: 'Booking & queue', 4: 'Custody', 5: 'Unlock', 6: 'Grace & overtime', 7: 'Km & disputes', 8: 'Ending a ride', 9: 'Breakdown & emergency', 10: 'Warnings', 11: 'Money', 12: 'Damage, theft, fines', 13: 'Licence', 14: 'Hub staff', 17: 'Safety' };
+  const activeWorld = () => (state.mode === 'scenario' && state.world ? state.world : state.sim);
 
   // ---------------------------------------------------------------- storage
   const store = {
@@ -81,29 +85,114 @@
     state.sim = new S.Sim(state.cfg, { seed: state.seed, incidents: state.incidents });
     state.lastLogLen = 0;
     state.selected = null;
-    if (state.renderer) { state.renderer.setSim(state.sim); state.renderer.selectedId = null; }
+    state.lastToastIdx = 0;
+    if (state.renderer && state.mode === 'live') { state.renderer.setSim(state.sim); state.renderer.selectedId = null; }
     renderPanel(true);
   }
 
+  function onMapSelect(id) {
+    if (state.mode === 'scenario') {
+      if (id === 'HUB') return;
+      state.renderer.selectedId = id;
+      return;
+    }
+    if (id === 'HUB') { setPanel('hub'); return; }
+    select(id);
+  }
+
+  // ---------------------------------------------------------------- 2D / 3D views
+  function setupViews() {
+    state.r2d = new window.WRender.Renderer($('#map'));
+    state.r2d.onSelect = onMapSelect;
+    state.renderer = state.r2d;
+    state.r2d.setSim(state.sim);
+    let pref = null;
+    try { pref = window.localStorage.getItem(VIEW_KEY); } catch (e) { /* ignore */ }
+    const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    state.viewPref = pref || (coarse || (navigator.hardwareConcurrency || 8) <= 4 ? '3d-lite' : '3d');
+    $('#viewSel').value = state.viewPref;
+    if (state.viewPref !== '2d') enable3d(state.viewPref);
+    else switchView('2d');
+  }
+
+  async function enable3d(pref) {
+    if (!window.WRender3D) { switchView('2d'); return; }
+    $('#loading3d').hidden = false;
+    const ok = await window.WRender3D.load();
+    if (!ok) {
+      $('#loading3d').hidden = true;
+      toast('3D view could not load (offline or no WebGL) — showing the 2D map', 'warn');
+      $$('#viewSel option').forEach((o) => { if (o.value !== '2d') o.disabled = true; });
+      $('#viewSel').value = '2d';
+      switchView('2d');
+      return;
+    }
+    const quality = pref === '3d-lite' ? 'low' : 'high';
+    if (!state.r3d || state.r3d.quality !== quality) {
+      if (state.r3d) {
+        state.r3d.dispose();
+        const old = $('#map3d'), fresh = old.cloneNode(false);
+        old.replaceWith(fresh);
+        state.r3d = null;
+      }
+      $('#map3d').hidden = false;
+      await new Promise((res) => setTimeout(res, 30));
+      try {
+        state.r3d = new window.WRender3D.Renderer($('#map3d'), { quality });
+      } catch (e) {
+        console.error(e);
+        $('#map3d').hidden = true;
+        $('#loading3d').hidden = true;
+        toast('3D view failed to start — showing the 2D map', 'warn');
+        switchView('2d');
+        return;
+      }
+      state.r3d.onSelect = onMapSelect;
+    }
+    $('#loading3d').hidden = true;
+    switchView('3d');
+  }
+
+  function switchView(v) {
+    state.view = v;
+    const use3d = v === '3d' && state.r3d;
+    $('#map').hidden = !!use3d;
+    $('#map3d').hidden = !use3d;
+    const prevSel = state.renderer ? state.renderer.selectedId : null;
+    state.renderer = use3d ? state.r3d : state.r2d;
+    state.renderer.setSim(activeWorld());
+    state.renderer.selectedId = prevSel;
+    setTimeout(() => state.renderer.resize(), 0);
+    if (state.mode === 'scenario') focusScenario();
+  }
+
   function setupSim() {
-    const cv = $('#map');
-    state.renderer = new window.WRender.Renderer(cv);
-    state.renderer.onSelect = (id) => {
-      if (id === 'HUB') { setPanel('hub'); return; }
-      select(id);
-    };
     newSim();
-    state.renderer.setSim(state.sim);
+    setupViews();
 
     $('#btnPlay').onclick = () => { state.running = !state.running; $('#btnPlay').textContent = state.running ? '❚❚' : '▶'; };
     $$('#speedSeg button').forEach((b) => b.onclick = () => {
       state.speed = Number(b.dataset.speed);
       $$('#speedSeg button').forEach((x) => x.classList.toggle('on', x === b));
     });
-    $('#btnHour').onclick = () => { state.sim.run(60); renderPanel(true); };
-    $('#btnRestart').onclick = () => { state.seed = Math.floor(Math.random() * 1e9); newSim(); };
+    $('#btnHour').onclick = () => {
+      if (state.mode === 'scenario') { state.world.stepToNextEvent(); renderPlayer(true); return; }
+      state.sim.run(60); renderPanel(true);
+    };
+    $('#btnRestart').onclick = () => {
+      if (state.mode === 'scenario') { startScenario(state.world.scn.id); return; }
+      state.seed = Math.floor(Math.random() * 1e9); newSim();
+    };
     $('#incidents').onchange = (e) => { state.incidents = e.target.value; newSim(); };
     $('#btnFit').onclick = () => state.renderer.fit();
+    $('#btnExitScn').onclick = exitScenario;
+    $('#scnBar').addEventListener('click', (e) => { if (e.target.closest('[data-act="scnBack"]')) exitScenario(); });
+    $('#viewSel').onchange = (e) => {
+      const v = e.target.value;
+      state.viewPref = v;
+      try { window.localStorage.setItem(VIEW_KEY, v); } catch (err) { /* ignore */ }
+      if (v === '2d') switchView('2d'); else enable3d(v);
+    };
     $('#legendBtn').onclick = () => { const l = $('#legend'); l.hidden = !l.hidden; };
     $('#legend').innerHTML = legendHtml();
     $$('#ptabs button').forEach((b) => b.onclick = () => setPanel(b.dataset.p));
@@ -112,14 +201,24 @@
     $('#pbody').addEventListener('change', (e) => {
       if (e.target.id === 'logRider') { state.logRider = e.target.value || null; renderPanel(true); }
     });
+    $('#pbody').addEventListener('input', (e) => {
+      if (e.target.id === 'scnSearch') { state.scnQuery = e.target.value; $('#scnList').innerHTML = scenarioListHtml(); }
+    });
 
     let last = performance.now(), lastUi = 0;
     const loop = (now) => {
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
-      if (state.running && !state.sim.finished) state.sim.run(dt * state.speed);
-      state.renderer.draw();
-      if (now - lastUi > 250) { lastUi = now; updateHud(); renderPanel(false); pushToasts(); }
+      const w = activeWorld();
+      if (state.running && !w.finished) w.run(dt * state.speed);
+      try { state.renderer.draw(); } catch (e) {
+        console.error(e);
+        if (state.renderer === state.r3d) { toast('3D view hit an error — switched to 2D', 'warn'); state.r3d = null; $('#viewSel').value = '2d'; switchView('2d'); }
+      }
+      if (now - lastUi > 250) {
+        lastUi = now; updateHud(); pushToasts();
+        if (state.mode === 'scenario') renderPlayer(false); else renderPanel(false);
+      }
       requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
@@ -134,6 +233,7 @@
   }
 
   function updateHud() {
+    if (state.mode === 'scenario') { updateScenarioHud(); return; }
     const sim = state.sim;
     $('#clock').textContent = E.hhmm(sim.t).slice(0, 5);
     const frac = (sim.t - sim.opt.startMin) / (sim.opt.endMin - sim.opt.startMin);
@@ -148,11 +248,11 @@
   }
 
   function pushToasts() {
-    const sim = state.sim;
+    const sim = activeWorld();
     const fresh = sim.log.slice(state.lastToastIdx || 0);
     state.lastToastIdx = sim.log.length;
     const box = $('#toasts');
-    fresh.filter((l) => sim.t - l.t < 20 && (l.kind === 'warn' || l.notify || (l.kind === 'alert' && /admin|breach|refused|expired/i.test(l.msg)))).slice(-3).forEach((l) => {
+    fresh.filter((l) => (sim.isScenario || sim.t - l.t < 20) && (l.kind === 'warn' || l.notify || (l.kind === 'alert' && /admin|breach|refused|expired/i.test(l.msg)))).slice(-3).forEach((l) => {
       const d = document.createElement('div');
       d.className = 'toast ' + (l.kind === 'warn' || l.kind === 'alert' ? 'warn' : l.kind === 'good' ? 'good' : '');
       d.textContent = `${E.hhmm(l.t).slice(0, 5)} ${l.rider ? l.rider + ': ' : ''}${l.msg}`;
@@ -181,6 +281,12 @@
     if (!body || !state.sim) return;
     if (!force && body.matches(':hover') && state.panel === 'log') return;
     if (!force && document.activeElement && body.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return;
+    if (state.mode === 'scenario') return;
+    if (state.panel === 'scenarios') {
+      if (!force) return;
+      body.innerHTML = scenariosHtml(); body._last = null;
+      return;
+    }
     const html = state.panel === 'riders' ? ridersHtml() : state.panel === 'hub' ? hubHtml() : state.panel === 'log' ? logHtml() : moneyHtml();
     if (html !== body._last) { body.innerHTML = html; body._last = html; }
   }
@@ -298,6 +404,14 @@
   }
 
   function onPanelClick(e) {
+    const ruleEl = e.target.closest('[data-rule]');
+    if (ruleEl) { openRule(ruleEl.dataset.rule); return; }
+    const play = e.target.closest('[data-play]');
+    if (play) { startScenario(play.dataset.play); return; }
+    const sec = e.target.closest('[data-sec]');
+    if (sec) { state.scnSection = sec.dataset.sec; renderPanel(true); return; }
+    const pa = e.target.closest('[data-pact]');
+    if (pa) { playerAction(pa.dataset.pact); return; }
     const rc = e.target.closest('[data-rider]');
     if (rc) { select(rc.dataset.rider); return; }
     const rule = e.target.closest('[data-rule]');
@@ -405,6 +519,231 @@
   function showAssumption(id) {
     const a = E.ASSUMPTIONS[id];
     openModal(`Undecided rule · ${id}`, `<p><b>${esc(a.ref)}</b></p><p>${esc(a.text)}</p><p class="muted">The rulebook doesn't settle this yet, so the simulator makes this assumption. When you decide, update the MD and the engine (see README → "Changing a rule").</p>`);
+  }
+
+  // ================================================================ SCENARIOS
+  function resultFor(id) { return (state.results || []).find((r) => r.id === id); }
+  function sectionsOf(scn) { return Array.from(new Set((scn.rules || []).map((x) => (x.match(/§(\d+)/) || [])[1]).filter(Boolean))); }
+
+  function scenariosHtml() {
+    const all = window.WScenarios;
+    const secs = Array.from(new Set(all.flatMap(sectionsOf))).sort((a, b) => a - b);
+    const chips = [['all', `All ${all.length}`]].concat(secs.map((n) => [n, `§${n} ${SECTION_NAMES[n] || ''}`]))
+      .map(([k, l]) => `<button data-sec="${k}" class="${String(state.scnSection) === String(k) ? 'on' : ''}">${esc(l)}</button>`).join('');
+    return `<div class="scnintro"><b>Play any rule on the map.</b> Each scenario is one of the rulebook tests. It plays on its own, with only the riders and scooters it needs, and checks the result at the end.</div>
+      <input id="scnSearch" class="scnsearch" placeholder="Search: grace, breakdown, §8.3, deposit…" value="${esc(state.scnQuery)}" autocomplete="off">
+      <div class="filters scnchips">${chips}</div><div id="scnList">${scenarioListHtml()}</div>`;
+  }
+
+  function scenarioListHtml() {
+    const q = state.scnQuery.trim().toLowerCase();
+    const list = window.WScenarios.filter((s) => {
+      if (state.scnSection !== 'all' && !sectionsOf(s).includes(String(state.scnSection))) return false;
+      if (!q) return true;
+      return (s.title + ' ' + (s.story || '') + ' ' + (s.rules || []).join(' ') + ' ' + s.group + ' ' + s.id).toLowerCase().includes(q);
+    });
+    if (!list.length) return '<p class="muted">No scenario matches.</p>';
+    let html = '', group = null;
+    list.forEach((s) => {
+      if (s.group !== group) { group = s.group; html += `<div class="tgroup">${esc(group)}</div>`; }
+      const r = resultFor(s.id);
+      html += `<div class="scn" data-play="${esc(s.id)}"><span class="ic ${r && r.pass ? 'ok' : 'bad'}" title="${r && r.pass ? 'Test passes' : 'Test fails'}">${r && r.pass ? '✓' : '✕'}</span>
+        <div class="scnt"><b>${esc(s.title)}</b><div class="scnr">${(s.rules || []).map((x) => `<span class="chip">${esc(x)}</span>`).join('')}${s.kind === 'pool' ? '<span class="chip violet">several riders</span>' : ''}</div></div>
+        <span class="playbtn">▶</span></div>`;
+    });
+    return html;
+  }
+
+  function startScenario(id) {
+    const scn = window.WScenarios.find((s) => s.id === id);
+    if (!scn) return;
+    let world;
+    try { world = new P.ScenarioWorld(scn, state.cfg); } catch (e) { toast('Could not start scenario: ' + e.message, 'warn'); return; }
+    state.world = world;
+    state.mode = 'scenario';
+    state.lastToastIdx = 0;
+    state.running = true; $('#btnPlay').textContent = '❚❚';
+    $('#toasts').innerHTML = '';
+    state.renderer.setSim(world);
+    state.renderer.selectedId = world.isPool ? null : world.riders[0].id;
+    focusScenario();
+    document.body.classList.add('scn-mode');
+    $$('.scn-only').forEach((x) => { x.hidden = false; });
+    $$('.live-only').forEach((x) => { x.hidden = true; });
+    $('#ptabs').hidden = true;
+    $('#scnBar').hidden = false;
+    $('#scnBarTitle').textContent = scn.group;
+    $('#btnHour').textContent = '⏭'; $('#btnHour').title = 'Jump to the next event';
+    $('#btnRestart').textContent = 'Replay';
+    const body = $('#pbody'); body._last = null; body._curEi = null; body.scrollTop = 0;
+    renderPlayer(true);
+    if (window.innerWidth < 900) $('.mapwrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function focusScenario() {
+    const w = state.world, rd = state.renderer;
+    if (!w || !rd) return;
+    if (rd === state.r3d) {
+      if (w.isPool) rd.flyTo([M.hub.pos[0] * 100, -M.hub.pos[1] * 100], 62);
+      else rd.prevSelected = undefined;
+    } else if (rd.focus) rd.focus(w.isPool ? M.hub.pos : w.riders[0].pos, Math.max(rd.scale, 260));
+  }
+
+  function exitScenario() {
+    state.mode = 'live';
+    state.world = null;
+    document.body.classList.remove('scn-mode');
+    $$('.scn-only').forEach((x) => { x.hidden = true; });
+    $$('.live-only').forEach((x) => { x.hidden = false; });
+    $('#ptabs').hidden = false;
+    $('#scnBar').hidden = true;
+    $('#scnBanner').hidden = true;
+    $('#btnHour').textContent = '+1h'; $('#btnHour').title = 'Skip ahead 1 hour';
+    $('#btnRestart').textContent = 'New day';
+    state.lastToastIdx = state.sim.log.length;
+    state.renderer.setSim(state.sim);
+    state.renderer.selectedId = state.selected;
+    if (state.renderer.fit) state.renderer.fit();
+    setPanel('scenarios');
+  }
+
+  function playerAction(a) {
+    const w = state.world;
+    if (!w) return;
+    if (a === 'replay') startScenario(w.scn.id);
+    else if (a === 'next') {
+      const all = window.WScenarios, i = all.findIndex((s) => s.id === w.scn.id);
+      startScenario(all[(i + 1) % all.length].id);
+    } else if (a === 'step') { w.stepToNextEvent(); renderPlayer(true); }
+    else if (a === 'skip') { let g = 0; while (!w.done && g++ < 500) w.stepToNextEvent(); w.advanceTo(w.vEnd); renderPlayer(true); }
+    else if (a === 'test') { showTab('tests'); setTimeout(() => { const d = $$('#testList details').find((x) => x.querySelector(`[data-watch="${w.scn.id}"]`)); if (d) { d.open = true; d.scrollIntoView({ block: 'center' }); } }, 50); }
+    else if (a === 'follow' && !w.isPool) { state.renderer.selectedId = w.riders[0].id; state.renderer.prevSelected = undefined; if (state.renderer.focus) state.renderer.focus(w.riders[0].pos, Math.max(state.renderer.scale, 400)); }
+  }
+
+  function updateScenarioHud() {
+    const w = state.world;
+    $('#clock').textContent = E.hhmm(w.t).slice(0, 5);
+    $('#dayBar').style.width = (w.progress() * 100) + '%';
+    $('#dayLabel').textContent = w.finished ? 'Scenario done' : w.t >= 1440 ? `Scenario · day +${Math.floor(w.t / 1440)}` : 'Scenario';
+    const kp = [];
+    if (w.isPool) {
+      const st = w.prog.st;
+      kp.push(['Riders', w.riders.length], ['Scooters', w.scooters.length], ['Free at ' + w.focusHour + ':00', st.pool.available(w.focusHour)], ['Queue ' + w.focusHour + ':00', st.pool.queueFor(w.focusHour).length]);
+    } else {
+      const r = w.riders[0], tr = w.prog.st.trip;
+      const status = w.statusOf(r);
+      kp.push(['Status', `<span style="color:${COLORS[status.seg] || '#333'}">${esc(status.label)}</span>`]);
+      if (tr) kp.push(['Trip km', E.round2(tr.totalKm)], ['Trip cost', E.rupees(tr.cost().total)]);
+      kp.push(['Warnings', w.prog.st.warnings.length], ['Ledger', E.rupees(w.prog.st.ledger.reduce((a, l) => a + l.paise, 0))]);
+    }
+    if (w.result) kp.push(['Checks', w.result.pass ? '<span style="color:#0b7a6b">✓ pass</span>' : '<span style="color:#b42318">✕ fail</span>']);
+    const kh = kp.map(([l, v]) => `<div class="kpi">${l}<b>${v}</b></div>`).join('');
+    if ($('#kpis')._last !== kh) { $('#kpis').innerHTML = kh; $('#kpis')._last = kh; }
+    const ce = w.currentEvent();
+    const ban = $('#scnBanner');
+    ban.hidden = false;
+    const desc = ce >= 0 && ce < w.descs.length ? w.descs[ce] : w.done ? (w.result && w.result.pass ? '✓ All checks pass' : '✕ Some checks fail') : 'Starting…';
+    const html = `<b>🎬 ${esc(w.scn.title)}</b><span>${ce >= 0 && ce < w.descs.length ? `Step ${ce + 1}/${w.descs.length} · ` : ''}${esc(desc)}</span>`;
+    if (ban._last !== html) { ban.innerHTML = html; ban._last = html; }
+  }
+
+  function renderPlayer(force) {
+    const w = state.world, body = $('#pbody');
+    if (!w) return;
+    if (force || !body.querySelector('#pl-live')) {
+      const scn = w.scn;
+      body.innerHTML = `<div class="player">
+        <div class="phead"><h3>${esc(scn.title)}</h3>
+          <div class="scnr">${(scn.rules || []).map((x) => `<span class="rule" data-rule="${esc(x)}">${esc(x)}</span>`).join('')}</div>
+          ${scn.story ? `<p class="story">${esc(scn.story)}</p>` : ''}
+          <div class="pbtns"><button class="primary" data-pact="replay">↺ Replay</button><button class="textbtn" data-pact="step">⏭ Next event</button><button class="textbtn" data-pact="skip">⏩ To the end</button>${w.isPool ? '' : '<button class="textbtn" data-pact="follow">🎯 Follow rider</button>'}</div></div>
+        <div id="pl-result"></div>
+        <div id="pl-live"></div>
+        <div class="box"><h4>What happens <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:600">and what the rules decide</span></h4><ol class="steps" id="pl-steps"></ol></div>
+        <div class="pbtns" style="justify-content:space-between"><button class="textbtn" data-pact="test">Open in Tests</button><button class="primary" data-pact="next">Next scenario →</button></div>
+      </div>`;
+    }
+    const set = (id, html) => { const el = body.querySelector(id); if (el && el._last !== html) { el.innerHTML = html; el._last = html; return true; } return false; };
+    set('#pl-live', w.isPool ? poolLiveHtml(w) : soloLiveHtml(w));
+    const ce = w.currentEvent();
+    set('#pl-steps', stepsHtml(w, ce));
+    if (body._curEi !== ce) {
+      body._curEi = ce;
+      const cur = body.querySelector('#pl-steps .cur');
+      if (cur) {
+        const scroller = body.scrollHeight > body.clientHeight + 4 ? body : null;
+        if (scroller) scroller.scrollTo({ top: Math.max(0, cur.offsetTop - scroller.clientHeight * 0.45), behavior: 'smooth' });
+      }
+    }
+    set('#pl-result', w.result ? resultHtml(w) : '');
+  }
+
+  function stepsHtml(w, ce) {
+    const logs = {};
+    w.prog.st.log.forEach((l) => { (logs[l.ei] = logs[l.ei] || []).push(l); });
+    return w.scn.events.map((ev, i) => {
+      const cls = i < ce ? 'done' : i === ce ? 'cur' : 'todo';
+      const vt = w.evV[i] ? w.evV[i].v0 : null;
+      const tm = vt !== null && isFinite(vt) ? esc(E.hhmm(vt)) : '';
+      const outs = (logs[i] || []).map((l) => `<div class="out ${l.kind || ''}">${esc(w.nameMsg(l.msg))}${l.rule ? `<span class="rule" data-rule="${esc(l.rule)}">${esc(l.rule)}</span>` : ''}${l.assumption ? `<span class="assume" data-assume="${l.assumption}">undecided · ${l.assumption}</span>` : ''}</div>`).join('');
+      return `<li class="${cls}"><div class="st"><span class="tm">${tm}</span>${esc(w.descs[i])}</div>${outs}</li>`;
+    }).join('');
+  }
+
+  function soloLiveHtml(w) {
+    const st = w.prog.st, tr = st.trip, r = w.riders[0], cfg = w.prog.cfg();
+    const status = w.statusOf(r);
+    let h = `<div class="box live"><h4>${esc(r.name)} · ${w.prog.rider.type === '3plus' ? '3+ EV rider' : '1–2 slot rider'}<span class="chip" style="background:${COLORS[status.seg] || '#999'};color:#fff">${esc(status.label)}</span></h4>`;
+    if (w.prog.slots.length) h += `<div class="slotsline">EV slots ${w.prog.slots.map((s) => `<span class="chip">${E.hhmm(s.start).slice(0, 5)}–${E.hhmm(s.end).slice(0, 5)}</span>`).join(' ')}</div>`;
+    if (tr) {
+      const c = tr.cost();
+      h += `<dl class="kv"><dt>Trip</dt><dd>${esc(tr.id)} · ${esc(tr.scooterId || '')} · ${esc(tr.phase)}</dd><dt>Distance</dt><dd>${E.round2(tr.totalKm)} km</dd>${tr.billingStopMin !== null ? `<dt>Billing stopped</dt><dd>${E.hhmm(tr.billingStopMin)} · ${esc(tr.stopReason || '')}</dd>` : ''}</dl>`;
+      h += '<table class="bill">' + c.lines.filter((l) => l.qty > 0.001).map((l) => `<tr><td>${esc(l.label)}</td><td>${E.round2(l.qty)} ${l.unit} × ${E.rupees(l.rate)}</td><td>${E.rupees(l.paise)}</td></tr>`).join('') +
+        `<tr class="tot"><td>Trip total${c.zeroed ? ' (fault swap — ₹0)' : ''}</td><td></td><td>${E.rupees(c.total)}</td></tr></table>`;
+      if (tr.grace && (tr.phase === 'GRACE' || tr.breached)) {
+        const g = tr.grace, limit = g.startMin + g.timeAllowance + tr.restaurantDelayMin;
+        const tNow = Math.min(tr.lastT, tr.billingStopMin !== null ? tr.billingStopMin : Infinity);
+        const kmPct = Math.min(100, (g.kmUsed / g.kmAllowance) * 100), tPct = Math.min(100, Math.max(0, ((tNow - g.startMin) / (limit - g.startMin)) * 100));
+        h += `<div class="gracebox"><b>Grace</b> <span class="rule" data-rule="§6.2">§6.2</span> ${esc(E.stageLabel(g.stage))} — ${g.kmAllowance} km or ${g.timeAllowance}${tr.restaurantDelayMin ? ' + ' + tr.restaurantDelayMin : ''} min
+          <div class="rstat">Km ${E.round2(g.kmUsed)} of ${g.kmAllowance}</div><div class="meter ${tr.breached ? 'red' : ''}"><div style="width:${kmPct}%"></div></div>
+          <div class="rstat">Time until ${E.hhmm(limit)}</div><div class="meter ${tr.breached ? 'red' : ''}"><div style="width:${tPct}%"></div></div>${tr.breached ? `<div class="rstat" style="color:#b42318;font-weight:700">Breached at ${E.hhmm(tr.otStart)} — overtime ladder running</div>` : ''}</div>`;
+      }
+    } else h += '<div class="rstat" style="margin:6px 0">No EV trip in this story yet.</div>';
+    const d = st.discipline;
+    h += `<dl class="kv" style="margin-top:8px"><dt>Warnings this month</dt><dd>${d.monthCount} / ${cfg.monthly_warning_limit}${d.consequenceApplied ? ' · consequence applied' : ''}</dd><dt>Lifetime</dt><dd>${d.lifetimeCount} / ${cfg.lifetime_block_threshold}${d.blockPending ? ' · block pending admin' : ''}</dd>${d.evBanUntilMin ? `<dt>EV ban</dt><dd>until ${E.hhmm(d.evBanUntilMin)}</dd>` : ''}<dt>Ledger (unbilled)</dt><dd>${E.rupees(st.ledger.reduce((a, l) => a + l.paise, 0))}</dd></dl></div>`;
+    return h;
+  }
+
+  function poolLiveHtml(w) {
+    const st = w.prog.st, pool = st.pool, hours = [];
+    const all = new Set();
+    Object.values(st.evHours).forEach((hs) => hs.forEach((x) => all.add(x)));
+    w.scn.events.forEach((e) => (e.slots || []).forEach((x) => all.add(Math.floor(E.parseHHMM(x) / 60))));
+    if (!all.size) all.add(w.focusHour);
+    for (let h = Math.min(...all); h <= Math.max(...all); h++) hours.push(h);
+    let tb = `<table class="board"><thead><tr><th></th>${hours.map((x) => `<th class="${x === w.focusHour ? 'now' : ''}">${x}</th>`).join('')}<th></th></tr></thead><tbody>`;
+    w.riders.forEach((r) => {
+      const evh = st.evHours[r.id] || [];
+      const status = w.statusOf(r);
+      tb += `<tr><td class="name">${esc(r.name)}</td>` + hours.map((x) => {
+        const held = pool.holds(r.id, x), q = pool.position(r.id, x), mine = evh.includes(x);
+        if (held && mine) return '<td class="ev" title="EV reserved">⚡</td>';
+        if (held) return '<td class="hold" title="kept through break"></td>';
+        if (q) return `<td class="q" title="queued #${q}">${q}</td>`;
+        if (mine) return '<td class="w"></td>';
+        return '<td></td>';
+      }).join('') + `<td><span class="chip" style="background:${COLORS[status.seg] || '#999'};color:#fff">${esc(status.label)}</span></td></tr>`;
+    });
+    tb += `<tr class="free"><td class="name">free</td>${hours.map((x) => `<td>${pool.available(x)}</td>`).join('')}<td></td></tr></tbody></table>`;
+    return `<div class="box live"><h4>Slot board · ${w.scooters.length} scooter${w.scooters.length > 1 ? 's' : ''} <span class="rule" data-rule="§3.1">§3.1</span></h4><div style="overflow-x:auto">${tb}</div>
+      <div class="rstat" style="margin-top:6px">⚡ reserved · number = queue position · white = booked EV slot not held yet. On the map, queued riders stand in line at the hub and reserved riders wait by a scooter.</div></div>`;
+  }
+
+  function resultHtml(w) {
+    const res = w.result;
+    const fmt = (v, k) => esc(typeof v === 'number' && /paise|cost/i.test(k) ? `${v} (${E.rupees(v)})` : JSON.stringify(v));
+    return `<div class="notice ${res.pass ? 'ok' : 'bad'} result"><b>${res.pass ? `✓ All ${res.checks.length} checks pass` : '✕ Some checks fail'}</b>${res.pass ? ' — the rules behaved as the rulebook says.' : ' — the behaviour no longer matches the expectation.'}${res.error ? `<div>${esc(res.error)}</div>` : ''}
+      <details ${res.pass ? '' : 'open'}><summary>Expected vs got</summary><table class="data"><thead><tr><th>Check</th><th>Expected</th><th>Got</th></tr></thead><tbody>${res.checks.map((c) => `<tr><td><code>${esc(c.key)}</code></td><td>${fmt(c.expected, c.key)}</td><td class="${c.pass ? 'cpass' : 'cfail'}">${fmt(c.actual, c.key)}</td></tr>`).join('')}</tbody></table></details></div>`;
   }
 
   // ================================================================ EDIT VALUES
@@ -631,7 +970,7 @@
     res.forEach((r, i) => {
       const scn = window.WScenarios[i];
       if (scn.group !== group) { group = scn.group; html += `<div class="tgroup">${esc(group)}</div>`; }
-      html += `<details class="test" ${r.pass ? '' : 'open'}><summary><span class="ic ${r.pass ? 'ok' : 'bad'}">${r.pass ? '✓' : '✕'}</span><span>${esc(r.title)}</span><span class="rules">${(r.rules || []).map((x) => `<span class="rule" data-rule="${esc(x)}">${esc(x)}</span>`).join('')}</span></summary>
+      html += `<details class="test" ${r.pass ? '' : 'open'}><summary><span class="ic ${r.pass ? 'ok' : 'bad'}">${r.pass ? '✓' : '✕'}</span><span>${esc(r.title)}</span><button class="watch" data-watch="${esc(r.id)}" title="Play this scenario on the map">▶ Watch</button><span class="rules">${(r.rules || []).map((x) => `<span class="rule" data-rule="${esc(x)}">${esc(x)}</span>`).join('')}</span></summary>
         <div class="tbody"><div><table class="data"><thead><tr><th>Check</th><th>Expected</th><th>Got</th></tr></thead><tbody>${r.checks.map((c) => `<tr><td><code>${esc(c.key)}</code><div class="rstat">${esc(typeof scn.expect[c.key] === 'string' && scn.expect[c.key].startsWith('=') ? scn.expect[c.key].slice(1) : '')}</div></td><td>${esc(fmtVal(c.expected, c.key))}</td><td class="${c.pass ? 'cpass' : 'cfail'}">${esc(fmtVal(c.actual, c.key))}</td></tr>`).join('')}</tbody></table>${r.error ? `<pre style="color:#b42318">${esc(r.error)}</pre>` : ''}</div>
         <pre>${esc(r.log.map((l) => `${l.t}  ${l.rule ? '[' + l.rule + '] ' : ''}${l.msg}${l.assumption ? '  {undecided ' + l.assumption + '}' : ''}`).join('\n'))}</pre></div></details>`;
     });
@@ -695,7 +1034,11 @@
     });
     $('#btnRunTests').onclick = runTests;
     $('#btnExportTests').onclick = exportTests;
-    $('#testList').addEventListener('click', (e) => { const r = e.target.closest('[data-rule]'); if (r) { e.preventDefault(); openRule(r.dataset.rule); } });
+    $('#testList').addEventListener('click', (e) => {
+      const w = e.target.closest('[data-watch]');
+      if (w) { e.preventDefault(); e.stopPropagation(); showTab('sim'); startScenario(w.dataset.watch); return; }
+      const r = e.target.closest('[data-rule]'); if (r) { e.preventDefault(); openRule(r.dataset.rule); }
+    });
     $('#toc').addEventListener('click', (e) => {
       const a = e.target.closest('[data-goto]');
       if (!a) return;
@@ -726,5 +1069,6 @@
     applyLocal(md, false);
   }
 
+  window.WApp = { state, startScenario, exitScenario }; // handy from the browser console
   boot();
 })();

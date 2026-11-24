@@ -249,8 +249,14 @@
     return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
   }
 
+  /** Parking bay i at the hub (two rows of five), in map km. Shared by the sim, the scenario player and both renderers. */
+  function bayPos(i) {
+    const [x, y] = hub.pos;
+    return [x - 0.024 + (i % 5) * 0.012, y + 0.008 - Math.floor(i / 5) * 0.016];
+  }
+
   const api = {
-    roads, hub, restaurants, areas, landmarks, water, greens, railway, townArea,
+    roads, hub, bayPos, restaurants, areas, landmarks, water, greens, railway, townArea,
     graph, route, routeKm, nodeKm, nearestNode, pointAt, dist,
     bounds: { minX: -4.0, maxX: 4.0, minY: -3.6, maxY: 3.9 },
   };

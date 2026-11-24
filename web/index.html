@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Wangoz.EV Rules Simulator</title>
   <link rel="stylesheet" href="css/app.css">
+  <script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }</script>
 </head>
 <body>
   <header class="topbar">
@@ -29,6 +30,9 @@
       <div class="simgrid">
         <div class="mapwrap">
           <canvas id="map"></canvas>
+          <canvas id="map3d" hidden></canvas>
+          <div class="loading3d" id="loading3d" hidden><span></span>Building Namakkal in 3D…</div>
+          <div class="scnbanner" id="scnBanner" hidden></div>
           <div class="hud">
             <div class="clock"><span id="clock">08:00</span><span class="day" id="dayLabel">Mon · Namakkal</span></div>
             <div class="progress"><div id="dayBar"></div></div>
@@ -40,11 +44,17 @@
               <button id="btnHour" class="iconbtn" title="Skip ahead 1 hour">+1h</button>
             </div>
             <div class="controls small">
-              <label>Incidents
+              <label class="live-only">Incidents
                 <select id="incidents"><option value="off">Off</option><option value="normal" selected>Normal</option><option value="chaotic">Chaotic</option></select>
               </label>
               <button id="btnRestart" class="textbtn">New day</button>
               <button id="btnFit" class="textbtn">Fit map</button>
+            </div>
+            <div class="controls small">
+              <label>View
+                <select id="viewSel"><option value="3d">3D · HD</option><option value="3d-lite">3D · Lite</option><option value="2d">2D map</option></select>
+              </label>
+              <button id="btnExitScn" class="textbtn scn-only" hidden>Exit scenario</button>
             </div>
           </div>
           <div class="legendbtn" id="legendBtn">Legend</div>
@@ -54,11 +64,13 @@
         </div>
         <aside class="panel">
           <div class="ptabs" id="ptabs">
+            <button data-p="scenarios">Scenarios</button>
             <button data-p="riders" class="on">Riders</button>
             <button data-p="hub">Hub &amp; queue</button>
             <button data-p="log">Event log</button>
             <button data-p="money">Money</button>
           </div>
+          <div class="scnbar" id="scnBar" hidden><button class="textbtn" data-act="scnBack">← All scenarios</button><span id="scnBarTitle"></span></div>
           <div class="pbody" id="pbody"></div>
         </aside>
       </div>
@@ -118,8 +130,10 @@
   <script src="js/scenarios.js"></script>
   <script src="js/map.js"></script>
   <script src="js/sim.js"></script>
+  <script src="js/replay.js"></script>
   <script src="js/markdown.js"></script>
   <script src="js/render.js"></script>
+  <script src="js/render3d.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

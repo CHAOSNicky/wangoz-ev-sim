@@ -282,3 +282,76 @@ table.data td.num, table.data th.num { text-align: right; }
   .test .tbody { grid-template-columns: 1fr; }
   .test .rules { display: none; }
 }
+
+/* ---------- 3D view, scenario player ---------- */
+#map3d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; outline: none; }
+#map3d:active { cursor: grabbing; }
+.mapwrap { background: #cfe8f5; }
+.loading3d { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; background: radial-gradient(circle at 50% 40%, #1d3a36, #0d1716); color: #cfe1dd; font-weight: 700; font-size: 14px; z-index: 4; }
+.loading3d span { width: 38px; height: 38px; border-radius: 50%; border: 4px solid rgba(25, 230, 200, .25); border-top-color: #19e6c8; animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.hud, .kpi, .legendbtn { z-index: 5; }
+.hud { background: rgba(255, 255, 255, .9); border: 1px solid rgba(255, 255, 255, .7); }
+.kpis { z-index: 5; }
+.kpi { background: rgba(255, 255, 255, .9); }
+.toasts { z-index: 6; }
+.scnbanner { position: absolute; left: 50%; transform: translateX(-50%); top: 12px; z-index: 6; background: rgba(20, 33, 31, .9); color: #fff; border-radius: 14px; padding: 8px 14px; max-width: min(560px, 46%); box-shadow: 0 8px 24px rgba(0, 0, 0, .25); backdrop-filter: blur(6px); font-size: 12.5px; line-height: 1.35; pointer-events: none; }
+.scnbanner b { display: block; font-size: 13.5px; margin-bottom: 2px; color: #9ff3e4; }
+.scnbanner span { color: #e3ece9; }
+body.scn-mode .legendbtn { display: none; }
+.scnbar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line); background: #f2fbf9; font-size: 12px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .5px; flex-shrink: 0; }
+.scnbar .textbtn { text-transform: none; letter-spacing: 0; font-size: 13px; }
+
+.scnintro { font-size: 13px; color: var(--muted); margin: 0 0 8px; }
+.scnintro b { color: var(--ink); }
+.scnsearch { width: 100%; font: inherit; font-size: 14px; padding: 9px 12px; border: 1px solid #d8cfbd; border-radius: 10px; margin-bottom: 8px; outline: none; }
+.scnsearch:focus { border-color: var(--teal); box-shadow: 0 0 0 3px rgba(15, 157, 138, .15); }
+.scnchips button { font-size: 11.5px; padding: 3px 9px; }
+.scn { display: grid; grid-template-columns: 22px 1fr 34px; gap: 10px; align-items: center; padding: 9px 10px; border: 1px solid var(--line); border-radius: 11px; margin-bottom: 6px; cursor: pointer; background: #fff; transition: border-color .15s, transform .15s, box-shadow .15s; }
+.scn:hover { border-color: var(--teal); box-shadow: 0 4px 14px rgba(15, 157, 138, .12); transform: translateY(-1px); }
+.scn .ic { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 11px; font-weight: 900; }
+.scn .ic.ok { background: var(--teal); }
+.scn .ic.bad { background: var(--red); }
+.scnt b { font-size: 13.5px; line-height: 1.3; display: block; }
+.scnr { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
+.scnr .chip { font-size: 10.5px; padding: 1px 6px; }
+.scnr .rule { margin-left: 0; }
+.playbtn { width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, #15b39c, #0b7a6b); color: #fff; display: grid; place-items: center; font-size: 13px; box-shadow: 0 3px 8px rgba(11, 122, 107, .35); }
+
+.player .phead h3 { margin: 2px 0 6px; font-size: 17px; line-height: 1.3; }
+.player .story { font-size: 13.5px; line-height: 1.5; margin: 8px 0; color: #3d4656; background: #fffbea; border: 1px solid #f4dc8a; border-radius: 10px; padding: 8px 10px; }
+.pbtns { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+.pbtns .primary { padding: 7px 12px; font-size: 13px; }
+.box.live { border-color: #bfe6de; background: linear-gradient(180deg, #f6fdfb, #fff); }
+.slotsline { font-size: 12px; color: var(--muted); margin: 2px 0 6px; display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+.gracebox { background: #fffaf0; border: 1px solid #f4dc8a; border-radius: 9px; padding: 8px; margin-top: 8px; font-size: 12.5px; }
+.result { margin: 8px 0; }
+.result details { margin-top: 6px; }
+.result summary { cursor: pointer; font-weight: 700; font-size: 12.5px; }
+.result table { margin-top: 6px; background: rgba(255, 255, 255, .6); }
+.steps { list-style: none; margin: 0; padding: 0; position: relative; }
+.steps li { position: relative; padding: 6px 0 8px 22px; border-left: 2px solid #e4ddcf; margin-left: 8px; }
+.steps li::before { content: ''; position: absolute; left: -7px; top: 9px; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2px solid #cfc5b1; }
+.steps li.done { border-left-color: var(--teal); }
+.steps li.done::before { background: var(--teal); border-color: var(--teal); }
+.steps li.cur::before { background: #fde047; border-color: #e8a317; box-shadow: 0 0 0 4px rgba(232, 163, 23, .25); animation: pulse 1.2s ease-in-out infinite; }
+.steps li.todo { opacity: .55; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 7px rgba(232, 163, 23, .08); } }
+.steps .st { font-size: 13px; font-weight: 600; }
+.steps .tm { display: inline-block; min-width: 44px; font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 700; font-size: 11.5px; margin-right: 4px; }
+.steps .out { font-size: 12px; margin: 4px 0 0; padding: 4px 8px; border-radius: 7px; background: #f6f3ec; color: #3d4656; animation: pop .25s ease-out; }
+.steps .out.warn { background: #fde8e8; color: #8f1d1d; font-weight: 600; }
+.steps .out.alert { background: #fff0e0; color: #8a3b0b; }
+.steps .out.money { background: #e3f6f2; color: #0b5c51; }
+.steps .out.good { background: #eaf8f4; color: #0b5c51; }
+.watch { margin-left: 8px; border: 1px solid var(--teal); color: var(--teal-d); background: #f2fbf9; border-radius: 99px; padding: 2px 10px; font-size: 12px; font-weight: 800; white-space: nowrap; }
+.watch:hover { background: var(--teal); color: #fff; }
+
+@media (max-width: 900px) {
+  .scnbanner { top: auto; bottom: 44px; max-width: 92%; font-size: 11.5px; padding: 6px 10px; }
+  .scnbanner b { font-size: 12px; }
+  body.scn-mode .toasts { bottom: 104px; }
+  .controls.small label { font-size: 0; }
+  .controls.small select { font-size: 11px; margin-left: 0; padding: 2px 3px; }
+  .controls.small + .controls.small { margin-top: 4px; }
+}
