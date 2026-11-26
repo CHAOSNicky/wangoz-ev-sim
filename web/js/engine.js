@@ -10,6 +10,7 @@
  */
 (function (root) {
   'use strict';
+  const SL = root.WSlots || (typeof require !== 'undefined' ? require('./slots.js') : null);
 
   const ASSUMPTIONS = {
     A1: { ref: '§4.3 / §21.2', text: 'After the cancellation grace, billing stays at the overtime km rate until the scooter is returned (no per-minute phase), as the rule is currently written.' },
@@ -24,6 +25,7 @@
     A10: { ref: '§2.3 / §19 P9', text: 'GST is not applied to any amount.' },
     A11: { ref: '§3.5', text: 'If the rider is waiting at the hub but no scooter is physically free (the previous rider is late), the reservation expires at the no-show deadline without a warning.' },
     A12: { ref: '§8.2', text: 'When hub staff reject the parked-scooter photo, billing resumes from the moment of rejection; the minutes spent waiting for staff are not billed.' },
+    A13: { ref: '§1.3 / §3', text: 'Wangoz slots are four fixed day parts (Morning, Lunch, Evening, Night — see slots.js), modelled on the slot pattern Swiggy uses; no midnight slot. "3+ EV slots" means 3 or more of these day parts.' },
   };
 
   const CONST = {
@@ -567,7 +569,7 @@
 
   // ---------- reservation pool & queue (§3) ----------
   /**
-   * Hour-based pool. Slots are whole hours (hour = slot start hour).
+   * Slot-based pool. Keys are slot indices from slots.js (0 = first slot of the day).
    * operationalFn() returns the number of operational scooters right now.
    */
   class Pool {
@@ -630,7 +632,7 @@
       return { status: 'REJECTED', type, top: false, hours: [], rule: '§3.3', why: `${why} — Wangoz offers: book without EV or cancel` };
     }
     if (priority) {
-      const before = evHours.filter((h) => t <= h * 60 - cfg.priority_cutoff_minutes);
+      const before = evHours.filter((h) => t <= SL.startOf(h) - cfg.priority_cutoff_minutes);
       const after = evHours.filter((h) => !before.includes(h));
       after.forEach((h) => pool.enqueue(rider.id, h, t, true));
       const lateNote = after.length ? `; ${after.length} slot(s) already past the cutoff go to the top of the queue` : '';

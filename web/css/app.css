@@ -105,7 +105,7 @@ main { flex: 1; display: flex; min-height: 0; }
 .chip.amber { background: #fff2d6; color: #8a5a00; }
 .chip.red { background: #fde2e2; color: #b42318; }
 .chip.violet { background: #efe9fb; color: #5b3fa8; }
-.slotstrip { display: grid; grid-template-columns: repeat(15, 1fr); gap: 2px; margin: 6px 0 10px; }
+.slotstrip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; margin: 6px 0 10px; }
 .slotstrip div { height: 22px; border-radius: 4px; background: #f1ece1; font-size: 9.5px; display: grid; place-items: center; color: #9a9182; position: relative; }
 .slotstrip .w { background: #fff; border: 1.5px solid #cfc5b1; color: #5c5446; }
 .slotstrip .ev { background: var(--teal); border-color: var(--teal); color: #fff; font-weight: 700; }
@@ -355,3 +355,20 @@ body.scn-mode .legendbtn { display: none; }
   .controls.small select { font-size: 11px; margin-left: 0; padding: 2px 3px; }
   .controls.small + .controls.small { margin-top: 4px; }
 }
+
+/* day-part slots */
+.slotstrip div { height: 26px; font-size: 11px; }
+.board.slots th { font-size: 11px; color: var(--ink); line-height: 1.15; }
+.board.slots th small { display: block; font-size: 9.5px; color: var(--muted); font-weight: 600; }
+.board.slots td { height: 24px; min-width: 44px; }
+
+/* scenario playback controls */
+.pctl { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 10px 0 2px; }
+.pctl button { height: 42px; border-radius: 12px; border: 1px solid var(--line); background: #fff; font-size: 18px; line-height: 1; color: var(--ink); transition: background .15s, border-color .15s, transform .1s; }
+.pctl button:hover { border-color: var(--teal); background: #f2fbf9; }
+.pctl button:active { transform: scale(.96); }
+.pctl button.play { background: linear-gradient(135deg, #15b39c, #0b7a6b); color: #fff; border-color: transparent; box-shadow: 0 3px 10px rgba(11, 122, 107, .35); }
+.pctl button.play.paused { background: linear-gradient(135deg, #f0b429, #d98b06); box-shadow: 0 3px 10px rgba(217, 139, 6, .35); }
+.pctl-labels { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; text-align: center; font-size: 10.5px; color: var(--muted); font-weight: 700; margin-bottom: 6px; }
+.steps li[data-jump] { cursor: pointer; border-radius: 0 8px 8px 0; }
+.steps li[data-jump]:hover { background: #f6faf9; }

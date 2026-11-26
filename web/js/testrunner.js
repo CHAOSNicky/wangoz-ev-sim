@@ -15,13 +15,14 @@
 (function (root) {
   'use strict';
   const E = root.WEngine || (typeof require !== 'undefined' ? require('./engine.js') : null);
+  const SL = root.WSlots || (typeof require !== 'undefined' ? require('./slots.js') : null);
 
   const MATH = { min: Math.min, max: Math.max, round: Math.round, floor: Math.floor, ceil: Math.ceil, abs: Math.abs };
 
   function scopeOf(cfg) {
     const s = {};
     Object.keys(cfg).forEach((k) => { if (typeof cfg[k] === 'number') s[k] = cfg[k]; });
-    Object.assign(s, E.CONST);
+    Object.assign(s, E.CONST, SL.scope());
     return s;
   }
 
@@ -98,7 +99,8 @@
   // ------------------------------------------------------------------ rider scenarios
   function compileRider(scn, cfg0, sc) {
     let cfg = cfg0;
-    const slots = (scn.slots || []).map(([a, b]) => ({ start: time(a, sc), end: time(b, sc) }));
+    // slots are day-part names ("lunch") or explicit ["HH:MM","HH:MM"] pairs
+    const slots = (scn.slots || []).map((x) => (Array.isArray(x) ? { start: time(x[0], sc), end: time(x[1], sc) } : { start: SL.startOf(SL.index(x)), end: SL.endOf(SL.index(x)), id: SL.index(x) }));
     const rider = Object.assign({ id: 'R1', type: '1to2' }, resolve(scn.rider || {}, sc));
     const d = E.createDiscipline(rider.discipline);
     const st = {
@@ -419,6 +421,7 @@
         tripPhase: last ? last.phase : null,
         stopReason: last ? last.stopReason : null,
         billingStop: last ? E.hhmm(last.billingStopMin) : null,
+        billingStopMin: last ? last.billingStopMin : null,
         graceKmAllowance: last && last.grace ? last.grace.kmAllowance : null,
         graceTimeAllowance: last && last.grace ? last.grace.timeAllowance : null,
         graceExtensionMin: last ? last.restaurantDelayMin : 0,
@@ -450,7 +453,8 @@
     const pool = new E.Pool(cfg, () => resolve(scn.scooters, sc));
     const st = { pool, log: [], evHours: {}, types: {}, bookings: {}, top: {}, status: {}, assigned: [], downgraded: {}, riders: [], ei: -1, t: null };
     const log = (t, msg, rule, extra) => st.log.push(Object.assign({ t: E.hhmm(t), tMin: t, ei: st.ei, msg, rule: rule || '', kind: 'info' }, extra || {}));
-    const hrs = (list) => list.map((s) => Math.floor(E.parseHHMM(s) / 60));
+    const hrs = (list) => list.map((s) => SL.index(s));
+    const names = (list) => list.map((i) => SL.nameOf(i)).join(', ');
     const seen = (id) => { if (!st.riders.includes(id)) st.riders.push(id); };
     const steps = [];
     scn.events.forEach((ev, ei) => {
@@ -468,7 +472,7 @@
         st.bookings[ev.rider] = r.status;
         st.status[ev.rider] = r.status;
         st.top[ev.rider] = !!r.top;
-        log(t, `${ev.rider} ${ev.add ? 'adds a slot — now' : 'books'} ${hours.length} EV slot(s): ${r.status} — ${r.why}`, r.rule, { kind: r.status === 'RESERVED' ? 'good' : r.status === 'REJECTED' ? 'alert' : 'info', riderId: ev.rider });
+        log(t, `${ev.rider} ${ev.add ? 'adds a slot — now' : 'books'} ${hours.length} EV slot(s) (${names(hours)}): ${r.status} — ${r.why}`, r.rule, { kind: r.status === 'RESERVED' ? 'good' : r.status === 'REJECTED' ? 'alert' : 'info', riderId: ev.rider });
       } else if (ev.type === 'release') {
         seen(ev.rider);
         const h = ev.hours === 'all' || !ev.hours ? (st.evHours[ev.rider] ? E.custodySpan(st.evHours[ev.rider], st.types[ev.rider]) : []) : ev.hours;
@@ -481,15 +485,16 @@
         st.evHours[ev.rider] = res.remaining;
         st.types[ev.rider] = res.type;
         if (res.downgraded) { st.downgraded[ev.rider] = true; st.bookings[ev.rider] = 'QUEUED'; st.status[ev.rider] = 'QUEUED'; }
-        log(t, `${ev.rider} cancels ${ev.slots.join(', ')} — ${res.why}`, res.rule, { kind: res.downgraded ? 'alert' : 'info', riderId: ev.rider });
+        log(t, `${ev.rider} cancels ${names(hrs(ev.slots))} — ${res.why}`, res.rule, { kind: res.downgraded ? 'alert' : 'info', riderId: ev.rider });
       } else if (ev.type === 'assign') {
-        const hour = Math.floor(E.parseHHMM(ev.slot) / 60);
+        const hour = SL.index(ev.slot);
+        const slotName = SL.nameOf(hour);
         const online = ev.online || [];
-        online.forEach((id) => log(t, `${id} is already online on their own vehicle for ${ev.slot} — skipped`, '§3.4', { riderId: id }));
+        online.forEach((id) => log(t, `${id} is already online on their own vehicle for the ${slotName} slot — skipped`, '§3.4', { riderId: id }));
         const a = E.assignQueue(pool, hour, t, { typeOf: (id) => st.types[id], evHoursOf: (id) => st.evHours[id], eligible: (id) => !online.includes(id) });
         st.assigned = st.assigned.concat(a.map((x) => x.riderId));
         a.forEach((x) => { st.status[x.riderId] = 'ASSIGNED'; });
-        log(t, a.length ? `Queue assignment for ${ev.slot}: ${a.map((x) => x.riderId).join(', ')} assigned and notified` : `Queue assignment for ${ev.slot}: no free spot`, '§3.4', { kind: a.length ? 'good' : 'info' });
+        log(t, a.length ? `Queue assignment for the ${slotName} slot: ${a.map((x) => x.riderId).join(', ')} assigned and notified` : `Queue assignment for the ${slotName} slot: no free spot`, '§3.4', { kind: a.length ? 'good' : 'info' });
       } else throw new Error('Unknown pool event: ' + ev.type);
     }
 

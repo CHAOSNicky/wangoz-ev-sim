@@ -7,7 +7,8 @@
  */
 (function (root) {
   'use strict';
-  const E = root.WEngine, M = root.WMap;
+  const E = root.WEngine, M = root.WMap, SL = root.WSlots;
+  const N = SL.count;
 
   const SIM_DEFAULTS = {
     speedKmh: 22, // rider speed in town
@@ -21,7 +22,7 @@
     repairMin: 60,
     staffKeyMin: 2,
     staffConfirmMin: 2,
-    startMin: 8 * 60,
+    startMin: 7 * 60,
     endMin: 23 * 60 + 45,
     scooters: 5,
   };
@@ -32,17 +33,18 @@
     chaotic: { lateReturn: 0.35, forgetEnd: 0.2, noShow: 0.15, breakdown: 0.15, restaurantDelay: 0.5, gpsFail: 0.15, falseFault: 0.1, validFault: 0.1, ghost: 0.12, emergency: 0.06 },
   };
 
+  // Slots are Wangoz day parts (slots.js). ev: which of the rider's slots use an EV ('all' = every slot).
   const PROFILES = [
-    { id: 'R1', name: 'Arun', home: 'Nethaji Nagar', hours: [11, 12, 13, 14, 18, 19, 20, 21], ev: 'all', bookAt: '08:00' },
-    { id: 'R2', name: 'Karthik', home: 'R.P. Pudur', hours: [11, 12, 13, 14, 18, 19, 20, 21], ev: [11, 12, 13, 14], bookAt: '08:02' },
-    { id: 'R3', name: 'Murugan', home: 'S P Pudur', hours: [10, 11, 12, 13, 19, 20, 21, 22], ev: 'all', bookAt: '07:10' },
-    { id: 'R4', name: 'Senthil', home: 'Natarajapuram', hours: [11, 12, 13, 14, 18, 19, 20, 21], ev: 'all', bookAt: '08:05', discipline: { monthCount: 2, lifetimeCount: 3 } },
-    { id: 'R5', name: 'Prakash', home: 'K K Nagar', hours: [12, 13, 19, 20], ev: 'all', bookAt: '08:08' },
-    { id: 'R6', name: 'Vignesh', home: 'C E B Colony', hours: [11, 12, 13, 14, 18, 19, 20, 21], ev: [11, 12, 13, 14], bookAt: '08:12' },
-    { id: 'R7', name: 'Saravanan', home: 'Thiruvalluvar Colony', hours: [11, 12, 13, 14, 18, 19, 20, 21], ev: [12, 19], bookAt: '07:30' },
-    { id: 'R8', name: 'Dinesh', home: 'Ganesapuram', hours: [11, 12, 13, 14, 18, 19, 20, 21], ev: [13, 20], bookAt: '07:40', money: { weeklyUnpaidEarningsPaise: 120000, unsettledEvPaise: 95000 } },
-    { id: 'R9', name: 'Bala', home: 'Kondichettipatti', hours: [12, 13, 14, 19, 20, 21], ev: [12, 13, 14], bookAt: '10:30' },
-    { id: 'R10', name: 'Ravi', home: 'Poonga Nagar', hours: [11, 12, 13, 14, 18, 19, 20, 21], ev: [], bookAt: '08:30' },
+    { id: 'R1', name: 'Arun', home: 'Nethaji Nagar', slots: ['lunch', 'evening', 'night'], ev: 'all', bookAt: '08:00' },
+    { id: 'R2', name: 'Karthik', home: 'R.P. Pudur', slots: ['lunch', 'evening', 'night'], ev: ['lunch'], bookAt: '08:02' },
+    { id: 'R3', name: 'Murugan', home: 'S P Pudur', slots: ['morning', 'lunch', 'night'], ev: 'all', bookAt: '05:30' },
+    { id: 'R4', name: 'Senthil', home: 'Natarajapuram', slots: ['lunch', 'evening', 'night'], ev: 'all', bookAt: '08:05', discipline: { monthCount: 2, lifetimeCount: 3 } },
+    { id: 'R5', name: 'Prakash', home: 'K K Nagar', slots: ['lunch', 'night'], ev: 'all', bookAt: '08:08' },
+    { id: 'R6', name: 'Vignesh', home: 'C E B Colony', slots: ['morning', 'lunch', 'night'], ev: ['morning', 'lunch'], bookAt: '05:40' },
+    { id: 'R7', name: 'Saravanan', home: 'Thiruvalluvar Colony', slots: ['lunch', 'evening', 'night'], ev: ['lunch', 'night'], bookAt: '07:30' },
+    { id: 'R8', name: 'Dinesh', home: 'Ganesapuram', slots: ['lunch', 'evening', 'night'], ev: ['evening'], bookAt: '07:40', money: { weeklyUnpaidEarningsPaise: 120000, unsettledEvPaise: 95000 } },
+    { id: 'R9', name: 'Bala', home: 'Kondichettipatti', slots: ['lunch', 'evening', 'night'], ev: 'all', bookAt: '10:30' },
+    { id: 'R10', name: 'Ravi', home: 'Poonga Nagar', slots: ['lunch', 'evening', 'night'], ev: [], bookAt: '08:30' },
   ];
 
   function rngFrom(seed) {
@@ -80,11 +82,11 @@
         if (r.bookAt <= this.t) this.bookRider(r, r.bookAt);
         else this.at(r.bookAt, () => this.bookRider(r, this.t), `${r.name} books`);
       });
-      // §3.4 queue assignment at slot start − cutoff, for every hour of the day
-      for (let h = 9; h <= 23; h++) {
-        const at = h * 60 - this.cfg.priority_cutoff_minutes;
+      // §3.4 queue assignment at slot start − cutoff, for every slot of the day
+      for (let h = 0; h < N; h++) {
+        const at = SL.startOf(h) - this.cfg.priority_cutoff_minutes;
         if (at < this.t) this.assignHour(h, 'cutoff');
-        else this.at(at, () => this.assignHour(h, 'cutoff'), `queue assignment for ${h}:00`);
+        else this.at(at, () => this.assignHour(h, 'cutoff'), `queue assignment for the ${SL.nameOf(h)} slot`);
       }
       this.at(this.opt.endMin, () => this.endDay(), 'end of day');
     }
@@ -92,10 +94,11 @@
     // ---------- setup ----------
     makeRider(p, i) {
       const area = M.areas.find((a) => a.name === p.home) || M.areas[i % M.areas.length];
-      const evHours = p.ev === 'all' ? p.hours.slice() : p.ev.slice();
+      const hours = p.slots.map((x) => SL.index(x));
+      const evHours = p.ev === 'all' ? hours.slice() : p.ev.map((x) => SL.index(x));
       const r = {
         id: p.id, name: p.name, homeName: area.name, homeNode: area.node, homePos: M.graph.nodes[area.node].p.slice(),
-        hours: p.hours.slice(), evHours, bookAt: E.parseHHMM(p.bookAt),
+        hours, evHours, bookAt: E.parseHHMM(p.bookAt),
         bookingType: evHours.length >= this.cfg.min_ev_slots_for_direct_reservation ? '3plus' : '1to2',
         booking: null,
         discipline: E.createDiscipline(p.discipline),
@@ -140,7 +143,7 @@
         eligible: (id) => {
           const q = this.riderById(id);
           if (q.cancelledHours.has(h) || q.activity === 'DONE') return false;
-          if (now >= h * 60 && q.online) return false; // §3.4 riders already online are skipped
+          if (now >= SL.startOf(h) && q.online) return false; // §3.4 riders already online are skipped
           if (q.trip && q.trip.billing) return false;
           return true;
         },
@@ -151,31 +154,30 @@
         const q = this.riderById(g.riderId);
         g.hours.forEach((x) => { q.assignedAt[x] = now; });
         const slotsHeld = g.hours.filter((x) => q.hours.includes(x));
-        this.note(q, `Assigned an EV for ${slotsHeld.map((x) => x + ':00').join(', ')} — ${why === 'cutoff' ? 'queue assignment at the cutoff' : why}`, '§3.4', { kind: 'good', notify: true });
+        this.note(q, `Assigned an EV for ${slotsHeld.map((x) => SL.nameOf(x)).join(', ')} — ${why === 'cutoff' ? 'queue assignment at the cutoff' : why}`, '§3.4', { kind: 'good', notify: true });
       });
       return got;
     }
 
     /** Event-driven availability: a spot came free. */
     freeUp(reason) {
-      const h0 = Math.floor(this.t / 60);
-      for (let h = h0; h <= 23; h++) {
-        if (this.t < h * 60 - this.cfg.priority_cutoff_minutes) break;
+      for (let h = SL.nextOrCurrent(this.t); h < N; h++) {
+        if (this.t < SL.startOf(h) - this.cfg.priority_cutoff_minutes) break;
         this.assignHour(h, reason);
       }
     }
 
     noShowDeadline(r, h) {
       const assigned = r.assignedAt[h];
-      return Math.max(h * 60, assigned !== undefined ? assigned : -Infinity) + this.cfg.no_show_minutes;
+      return Math.max(SL.startOf(h), assigned !== undefined ? assigned : -Infinity) + this.cfg.no_show_minutes;
     }
 
     /** Release a rider's held block starting at hour h (that block of slots and the break after it). */
     releaseBlock(r, h) {
       const held = [];
       let x = h;
-      while (x <= 23 && this.pool.holds(r.id, x) && r.hours.includes(x)) held.push(x++);
-      while (x <= 23 && this.pool.holds(r.id, x) && !r.hours.includes(x)) held.push(x++);
+      while (x < N && this.pool.holds(r.id, x) && r.hours.includes(x)) held.push(x++);
+      while (x < N && this.pool.holds(r.id, x) && !r.hours.includes(x)) held.push(x++);
       this.pool.release(r.id, held);
       return held;
     }
@@ -257,12 +259,12 @@
     inHub(r) { return M.dist(r.pos, this.hub.pos) <= M.hub.radiusKm + this.cfg.geofence_buffer_m / 1000; }
 
     // ---------- rider behaviour ----------
-    hourNow() { return Math.floor(this.t / 60); }
+    /** Index of the Wangoz slot running now (-1 outside slot hours). */
+    hourNow() { return SL.at(this.t); }
     inSlot(r, h) { h = h === undefined ? this.hourNow() : h; return r.hours.includes(h) && !r.cancelledHours.has(h); }
 
     nextEvHour(r) {
-      const h0 = this.hourNow();
-      for (let h = h0; h <= 23; h++) {
+      for (let h = SL.nextOrCurrent(this.t); h < N; h++) {
         if (!r.hours.includes(h) || r.cancelledHours.has(h) || r.unlockedHours.has(h) || r.skipHours.has(h)) continue;
         if (!this.pool.holds(r.id, h)) continue;
         if (this.t > this.noShowDeadline(r, h)) continue;
@@ -287,11 +289,11 @@
             if (nh !== null && !r.order) {
               const km = M.routeKm(r.pos, this.hub.node);
               const kmh = r.vehicle === 'own' ? this.opt.speedKmh : this.opt.commuteKmh;
-              const leave = nh * 60 - (km / kmh) * 60 - 8;
+              const leave = SL.startOf(nh) - (km / kmh) * 60 - 8;
               if (this.t >= leave) {
                 r.online = false;
                 this.go(r, this.hub.node, kmh, 'COMMUTE_HUB');
-                this.note(r, `Heading to the hub for the ${nh}:00 EV slot`, '§3.5');
+                this.note(r, `Heading to the hub for the ${SL.nameOf(nh)} EV slot`, '§3.5');
                 break;
               }
             }
@@ -424,8 +426,8 @@
       }
       // own vehicle or none
       if (this.inSlot(r)) { r.vehicle = r.vehicle || 'own'; r.activity = 'WORK'; return; }
-      const next = r.hours.filter((x) => x > this.hourNow() && !r.cancelledHours.has(x));
-      if (next.length && next[0] * 60 - this.t < 40) { r.activity = 'WORK'; return; }
+      const next = r.hours.filter((x) => SL.startOf(x) > this.t && !r.cancelledHours.has(x));
+      if (next.length && SL.startOf(next[0]) - this.t < 40) { r.activity = 'WORK'; return; }
       if (r.activity !== 'RIDE_HOME' && r.activity !== 'HOME') {
         if (r.vehicle === 'own') this.go(r, r.homeNode, this.opt.speedKmh, 'RIDE_HOME');
         else this.go(r, r.homeNode, this.opt.commuteKmh, 'WALK_HOME');
@@ -443,7 +445,7 @@
       const sc = this.scooters.find((s) => s.status === 'AVAILABLE');
       const res = E.checkUnlock({
         t: this.t, cfg: this.cfg,
-        reservation: { slotStart: h * 60, deadline: this.noShowDeadline(r, h) },
+        reservation: { slotStart: SL.startOf(h), deadline: this.noShowDeadline(r, h) },
         scooter: sc ? { status: 'AVAILABLE', inGeofence: true, telemetryOnline: true } : { status: 'NONE FREE' },
         rider: { licenceValid: r.licenceValid, termsAccepted: r.termsAccepted, activeSession: !!(r.trip && r.trip.billing) },
         discipline: r.discipline, money: r.money,
@@ -476,10 +478,10 @@
     startTrip(r) {
       const sc = r.pendingScooter, h0 = r.pendingHour;
       const held = [];
-      for (let x = h0; x <= 23 && this.pool.holds(r.id, x); x++) held.push(x);
+      for (let x = h0; x < N && this.pool.holds(r.id, x); x++) held.push(x);
       const type = r.bookingType === '3plus' ? '3plus' : '1to2';
       const slotHours = type === '3plus' ? held.filter((x) => r.hours.includes(x)) : [h0];
-      const trip = new E.Trip({ riderId: r.id, riderType: type, slots: slotHours.map((x) => ({ start: x * 60, end: x * 60 + 60 })), startMin: this.t, cfg: this.cfg, scooterId: sc.id, hubId: this.hub.id });
+      const trip = new E.Trip({ riderId: r.id, riderType: type, slots: slotHours.map((x) => ({ start: SL.startOf(x), end: SL.endOf(x) })), startMin: this.t, cfg: this.cfg, scooterId: sc.id, hubId: this.hub.id });
       (type === '3plus' ? held : [h0]).forEach((x) => r.unlockedHours.add(x));
       trip.flags = {
         late: this.rand() < this.rates.lateReturn,
@@ -501,10 +503,10 @@
       else if (this.rand() < this.rates.falseFault) this.at(this.t + 1 + this.rand() * (win - 2), () => this.action(r.id, 'faultSwap', { valid: false, auto: true }), 'false fault');
       const end = trip.lastSlotEnd;
       if (this.rand() < this.rates.breakdown) {
-        const when = Math.max(this.t + win + 2, h0 * 60) + this.rand() * Math.max(10, end - Math.max(this.t + win + 2, h0 * 60) - 10);
+        const when = Math.max(this.t + win + 2, SL.startOf(h0)) + this.rand() * Math.max(10, end - Math.max(this.t + win + 2, SL.startOf(h0)) - 10);
         this.at(when, () => { if (r.trip === trip && trip.billing) this.action(r.id, 'breakdown', { choice: this.rand() < 0.75 ? 'continue' : 'end', auto: true }); }, 'breakdown');
       } else if (this.rand() < this.rates.emergency) {
-        const when = h0 * 60 + 10 + this.rand() * 40;
+        const when = SL.startOf(h0) + 10 + this.rand() * 60;
         this.at(when, () => { if (r.trip === trip && trip.billing) this.action(r.id, 'emergency', { auto: true }); }, 'emergency');
       }
       // §3.5 no-show checks for later blocks are scheduled per hour
@@ -622,16 +624,15 @@
 
     /** Free held hours that already started (and a 1–2 rider's returned slot). */
     releasePast(r, tr) {
-      const h = this.hourNow();
       const past = [];
-      for (let x = 0; x <= Math.min(23, h); x++) if (this.pool.holds(r.id, x)) past.push(x);
-      if (tr && tr.riderType === '1to2') past.push(...tr.slots.map((s) => Math.floor(s.start / 60)));
+      for (let x = 0; x < N; x++) if (SL.startOf(x) <= this.t && this.pool.holds(r.id, x)) past.push(x);
+      if (tr && tr.riderType === '1to2') past.push(...tr.slots.map((s) => SL.indexOfStart(s.start)));
       this.pool.release(r.id, past);
     }
 
     releaseAll(r) {
       const held = [];
-      for (let x = 0; x <= 23; x++) if (this.pool.holds(r.id, x)) held.push(x);
+      for (let x = 0; x < N; x++) if (this.pool.holds(r.id, x)) held.push(x);
       this.pool.release(r.id, held);
       this.pool.dequeue(r.id);
       held.forEach((x) => r.skipHours.add(x));
@@ -677,9 +678,8 @@
         }, 'repair');
       }, 'rescue');
       // pool: this scooter is out, so spots shrink; riders who held spots keep them (operational count drops)
-      const h = this.hourNow();
       const held = [];
-      for (let x = 0; x <= 23; x++) if (this.pool.holds(r.id, x) && x <= h) held.push(x);
+      for (let x = 0; x < N; x++) if (this.pool.holds(r.id, x) && SL.startOf(x) <= this.t) held.push(x);
       this.pool.release(r.id, held);
       r.scooter = null;
       if (r.vehicle === 'ev') r.vehicle = null;
@@ -725,10 +725,9 @@
 
     /** Release all remaining holds and cancel the rest of the Wangoz slots today. */
     cancelDay(r, why, logIt) {
-      const h = this.hourNow();
-      r.hours.filter((x) => x >= h).forEach((x) => r.cancelledHours.add(x));
+      r.hours.filter((x) => SL.endOf(x) > this.t).forEach((x) => r.cancelledHours.add(x));
       const held = [];
-      for (let x = 0; x <= 23; x++) if (this.pool.holds(r.id, x)) held.push(x);
+      for (let x = 0; x < N; x++) if (this.pool.holds(r.id, x)) held.push(x);
       this.pool.release(r.id, held);
       this.pool.dequeue(r.id);
       if (logIt !== false) this.note(r, why, '§3.6');
@@ -737,9 +736,8 @@
 
     // ---------- scheduled hourly checks ----------
     checkNoShows() {
-      const h = this.hourNow();
       for (const r of this.riders) {
-        for (let x = Math.max(0, h - 1); x <= h; x++) {
+        for (let x = 0; x < N; x++) {
           if (!this.pool.holds(r.id, x) || r.unlockedHours.has(x) || !r.hours.includes(x) || r.cancelledHours.has(x)) continue;
           if (r.trip && r.trip.billing) continue;
           if (this.t <= this.noShowDeadline(r, x)) continue;
@@ -747,12 +745,12 @@
           const present = r.activity === 'AT_HUB';
           const freed = this.releaseBlock(r, x);
           if (present) {
-            this.note(r, `Reservation for ${x}:00 expired while the rider waited at the hub (no scooter physically free) — no warning`, '§3.5', { kind: 'alert', assumption: 'A11' });
+            this.note(r, `Reservation for the ${SL.nameOf(x)} slot expired while the rider waited at the hub (no scooter physically free) — no warning`, '§3.5', { kind: 'alert', assumption: 'A11' });
             r.activity = 'HOME';
             r.vehicle = 'own';
             this.afterOrder(r);
           } else {
-            this.note(r, `Did not collect the reserved EV for ${x}:00 — EXPIRED_NO_SHOW, spot freed`, '§3.5', { kind: 'alert' });
+            this.note(r, `Did not collect the reserved EV for the ${SL.nameOf(x)} slot — EXPIRED_NO_SHOW, spot freed`, '§3.5', { kind: 'alert' });
             this.warn(r, 'EV', 'EV no-show (did not collect a reserved EV)', '§3.5');
           }
           r.skipHours.add(x);
@@ -831,27 +829,27 @@
             old.status = 'MAINTENANCE'; old.riderId = null; old.pos = this.bayPos(this.scooters.indexOf(old));
             this.at(this.t + this.opt.repairMin, () => { old.status = 'AVAILABLE'; this.note(null, `${old.id} repaired — AVAILABLE again`, '§3.4', { kind: 'good' }); this.freeUp('a scooter was repaired'); }, 'repair');
             r.scooter = null; r.vehicle = null; r.trip = null; r.order = null;
-            const h = Math.max(this.hourNow(), Math.floor(tr.slots[0].start / 60));
-            tr.slots.forEach((s) => r.unlockedHours.delete(Math.floor(s.start / 60)));
-            for (let x = h; x <= 23 && this.pool.holds(r.id, x); x++) r.unlockedHours.delete(x);
+            const h = Math.max(SL.nextOrCurrent(this.t), SL.indexOfStart(tr.slots[0].start));
+            tr.slots.forEach((s) => r.unlockedHours.delete(SL.indexOfStart(s.start)));
+            for (let x = h; x < N && this.pool.holds(r.id, x); x++) r.unlockedHours.delete(x);
             const free = this.scooters.find((s) => s.status === 'AVAILABLE');
             r.pos = this.hub.pos.slice(); r.route = null;
             if (free) { r.activity = 'AT_HUB'; r.waitLogged = {}; this.tryUnlock(r); }
             else {
               this.note(r, 'No other scooter free — uses own vehicle now, top of the queue for the next slot', '§5.4');
-              const next = r.evHours.find((x) => x > this.hourNow());
-              this.releaseBlock(r, this.hourNow());
-              if (next) this.pool.enqueue(r.id, next, this.t, true);
-              r.skipHours.add(this.hourNow());
+              const cur = SL.nextOrCurrent(this.t);
+              const next = r.evHours.find((x) => SL.startOf(x) > this.t);
+              this.releaseBlock(r, cur);
+              if (next !== undefined) this.pool.enqueue(r.id, next, this.t, true);
+              r.skipHours.add(cur);
               r.vehicle = 'own'; r.activity = this.inSlot(r) ? 'WORK' : 'HOME';
             }
           }
           return { ok: result !== 'too_late', msg: result === 'too_late' ? `Only within ${this.cfg.swap_window_minutes} min of unlock` : '' };
         }
         case 'cancelRest': {
-          const h = this.hourNow();
-          const future = r.hours.filter((x) => (x > h || (x === h && this.t < h * 60 + 1)) && !r.cancelledHours.has(x));
-          const starts = future.map((x) => x * 60);
+          const future = r.hours.filter((x) => SL.startOf(x) > this.t - 1 && !r.cancelledHours.has(x));
+          const starts = future.map((x) => SL.startOf(x));
           const holding = tr && tr.billing && r.vehicle === 'ev';
           if (!future.length && !holding) return { ok: false, msg: 'No slots left today' };
           const evReserved = future.some((x) => this.pool.holds(r.id, x)) || holding;
@@ -867,7 +865,7 @@
           }
           future.forEach((x) => r.cancelledHours.add(x));
           const held = [];
-          for (let x = h + 1; x <= 23; x++) if (this.pool.holds(r.id, x)) held.push(x);
+          for (let x = 0; x < N; x++) if (SL.startOf(x) > this.t && this.pool.holds(r.id, x)) held.push(x);
           this.pool.release(r.id, held);
           this.pool.dequeue(r.id);
           this.freeUp('a reservation was released');
@@ -908,7 +906,7 @@
           if (nh === null) return { ok: false, msg: 'No upcoming EV reservation' };
           r.skipHours.add(nh);
           if (r.activity === 'COMMUTE_HUB' || r.activity === 'AT_HUB') { r.activity = 'HOME'; r.route = null; }
-          this.note(r, `Will not collect the EV for ${nh}:00${by}`, '');
+          this.note(r, `Will not collect the EV for the ${SL.nameOf(nh)} slot${by}`, '');
           return { ok: true };
         }
         case 'immobilize': {
@@ -943,8 +941,8 @@
     }
 
     hubStatus() {
-      const h = Math.min(23, Math.max(this.hourNow(), 0));
-      const nextH = Math.min(23, h + 1);
+      const h = Math.min(N - 1, SL.nextOrCurrent(this.t));
+      const nextH = Math.min(N - 1, h + 1);
       const operational = this.pool.operationalFn();
       return {
         hour: h, operational,

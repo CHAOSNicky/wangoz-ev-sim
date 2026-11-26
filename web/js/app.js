@@ -4,6 +4,7 @@
  */
 (function () {
   'use strict';
+  const SL = window.WSlots;
   const R = window.WRules, E = window.WEngine, T = window.WTests, M = window.WMap, S = window.WSim, MD = window.WMarkdown, P = window.WReplay;
   const COLORS = window.WRender.SEG_COLOR, SCOL = window.WRender.SCOOTER_COLOR;
   const $ = (s, el) => (el || document).querySelector(s);
@@ -170,13 +171,13 @@
     newSim();
     setupViews();
 
-    $('#btnPlay').onclick = () => { state.running = !state.running; $('#btnPlay').textContent = state.running ? '❚❚' : '▶'; };
+    $('#btnPlay').onclick = () => setRunning(!state.running);
     $$('#speedSeg button').forEach((b) => b.onclick = () => {
       state.speed = Number(b.dataset.speed);
       $$('#speedSeg button').forEach((x) => x.classList.toggle('on', x === b));
     });
     $('#btnHour').onclick = () => {
-      if (state.mode === 'scenario') { state.world.stepToNextEvent(); renderPlayer(true); return; }
+      if (state.mode === 'scenario') { setRunning(false); state.world.stepToNextEvent(); renderPlayer(false); return; }
       state.sim.run(60); renderPanel(true);
     };
     $('#btnRestart').onclick = () => {
@@ -319,17 +320,17 @@
   function slotStrip(r) {
     const sim = state.sim, h0 = sim.hourNow();
     let s = '<div class="slotstrip">';
-    for (let h = 9; h <= 23; h++) {
+    for (let h = 0; h < SL.count; h++) {
       const w = r.hours.includes(h);
       const x = r.cancelledHours.has(h);
       const held = sim.pool.holds(r.id, h);
       const qpos = sim.pool.position(r.id, h);
-      let cls = '', txt = h;
+      let cls = '', txt = SL.shortOf(h);
       if (x && w) cls = 'x';
       else if (held && w) cls = 'ev';
-      else if (qpos && w) { cls = 'q'; txt = '#' + qpos; }
+      else if (qpos && w) { cls = 'q'; txt = SL.shortOf(h) + ' #' + qpos; }
       else if (w) cls = 'w';
-      s += `<div class="${cls} ${h === h0 ? 'now' : ''}" title="${h}:00 ${cls === 'ev' ? 'EV reserved' : cls === 'q' ? 'queued #' + qpos : w ? 'Wangoz slot' : ''}">${txt}</div>`;
+      s += `<div class="${cls} ${h === h0 ? 'now' : ''}" title="${esc(SL.label(h))} ${cls === 'ev' ? 'EV reserved' : cls === 'q' ? 'queued #' + qpos : w ? 'Wangoz slot' : ''}">${txt}</div>`;
     }
     return s + '</div>';
   }
@@ -360,7 +361,7 @@
       h += '</div>';
     } else {
       const nh = sim.nextEvHour(r);
-      if (nh !== null) h += `<div class="box"><h4>Next EV pickup <span class="rule" data-rule="§3.5">§3.5</span></h4><dl class="kv"><dt>Slot</dt><dd>${nh}:00</dd><dt>Unlock window</dt><dd>${E.hhmm(nh * 60 - cfg.early_unlock_minutes)} – ${E.hhmm(sim.noShowDeadline(r, nh))}</dd></dl></div>`;
+      if (nh !== null) h += `<div class="box"><h4>Next EV pickup <span class="rule" data-rule="§3.5">§3.5</span></h4><dl class="kv"><dt>Slot</dt><dd>${esc(SL.label(nh))}</dd><dt>Unlock window</dt><dd>${E.hhmm(SL.startOf(nh) - cfg.early_unlock_minutes)} – ${E.hhmm(sim.noShowDeadline(r, nh))}</dd></dl></div>`;
     }
     const d = r.discipline, mny = r.money;
     const allowed = E.allowedBalance(cfg, mny);
@@ -379,7 +380,7 @@
     const inWindow = evActive && sim.t - tr.startMin <= sim.cfg.swap_window_minutes;
     const graceRest = !!(tr && tr.phase === 'GRACE' && r.order && (r.order.stage === 'at_restaurant' || r.order.stage === 'to_restaurant'));
     const otActive = !!(tr && tr.billing && tr.otStart !== null);
-    const hasFuture = r.hours.some((x) => x >= sim.hourNow() && !r.cancelledHours.has(x));
+    const hasFuture = r.hours.some((x) => SL.endOf(x) > sim.t && !r.cancelledHours.has(x));
     const b = (act, label, sub, on, extra) => `<button data-act="${act}" ${extra || ''} ${on ? '' : 'disabled'}>${label}<small>${sub}</small></button>`;
     return `<div class="box"><h4>Make something happen</h4><div class="actions">
       <div class="sep">During the trip</div>
@@ -412,6 +413,8 @@
     if (sec) { state.scnSection = sec.dataset.sec; renderPanel(true); return; }
     const pa = e.target.closest('[data-pact]');
     if (pa) { playerAction(pa.dataset.pact); return; }
+    const jump = e.target.closest('[data-jump]');
+    if (jump && state.mode === 'scenario' && !e.target.closest('[data-rule],[data-assume]')) { setRunning(false); jumpTo(Number(jump.dataset.jump)); return; }
     const rc = e.target.closest('[data-rider]');
     if (rc) { select(rc.dataset.rider); return; }
     const rule = e.target.closest('[data-rule]');
@@ -463,16 +466,16 @@
   }
 
   function hubHtml() {
-    const sim = state.sim, hs = sim.hubStatus(), h0 = sim.hourNow();
+    const sim = state.sim, hs = sim.hubStatus(), h0 = hs.hour;
     let h = `<div class="box"><h4>Scooters <span class="rule" data-rule="§3.1">§3.1</span></h4><div class="scooters">` + sim.scooters.map((s) => {
       const r = s.riderId ? sim.riderById(s.riderId) : null;
       return `<div class="scooter"><b>${s.id}</b><span class="chip" style="background:${SCOL[s.status] || '#ddd'}22;color:${SCOL[s.status] || '#333'}">${s.status.replace(/_/g, ' ').toLowerCase()}</span><div class="rstat">${r ? esc(r.name) : '&nbsp;'}</div></div>`;
     }).join('') + '</div></div>';
-    h += `<div class="box"><h4>Pool <span class="rule" data-rule="§3.1">§3.1</span></h4><dl class="kv"><dt>Operational scooters</dt><dd>${hs.operational}</dd><dt>Spots reserved ${h0}:00</dt><dd>${hs.reservedNow} · ${hs.freeNow} free</dd><dt>Spots reserved ${Math.min(23, h0 + 1)}:00</dt><dd>${hs.reservedNext} · ${hs.freeNext} free</dd></dl>
+    h += `<div class="box"><h4>Pool <span class="rule" data-rule="§3.1">§3.1</span></h4><dl class="kv"><dt>Operational scooters</dt><dd>${hs.operational}</dd><dt>Spots reserved · ${SL.nameOf(h0)}</dt><dd>${hs.reservedNow} · ${hs.freeNow} free</dd><dt>Spots reserved · ${SL.nameOf(Math.min(SL.count - 1, h0 + 1))}</dt><dd>${hs.reservedNext} · ${hs.freeNext} free</dd></dl>
       <div class="rstat">Available pool = operational scooters − reserved spots. A 3+ rider's spot stays taken during their break <span class="assume" data-assume="A7">undecided · A7</span></div></div>`;
     // slot board
-    const hours = []; for (let x = 9; x <= 23; x++) hours.push(x);
-    let tb = `<table class="board"><thead><tr><th></th>${hours.map((x) => `<th class="${x === h0 ? 'now' : ''}">${x}</th>`).join('')}</tr></thead><tbody>`;
+    const hours = SL.indices;
+    let tb = `<table class="board slots"><thead><tr><th></th>${hours.map((x) => `<th class="${x === h0 ? 'now' : ''}" title="${esc(SL.label(x))}">${SL.nameOf(x)}<small>${SL.times(x)}</small></th>`).join('')}</tr></thead><tbody>`;
     sim.riders.forEach((r) => {
       tb += `<tr><td class="name" data-who="${r.id}">${esc(r.name)}</td>` + hours.map((x) => {
         const w = r.hours.includes(x), held = sim.pool.holds(r.id, x), q = sim.pool.position(r.id, x);
@@ -488,7 +491,7 @@
     h += `<div class="box"><h4>Slot board <span class="rule" data-rule="§3.2">§3.2</span></h4><div style="overflow-x:auto">${tb}</div>
       <div class="rstat" style="margin-top:6px">⚡ EV reserved · light teal = kept through break · striped = queue position · white = Wangoz slot on own vehicle. Queue is assigned at slot start − ${sim.cfg.priority_cutoff_minutes / 60} h and whenever a scooter frees up <span class="rule" data-rule="§3.4">§3.4</span></div></div>`;
     const q = (list) => list.length ? list.map((x, i) => `${i + 1}. ${esc(x.name)}${x.top ? ' <span class="chip amber">top</span>' : ''}`).join('<br>') : '<span class="muted">empty</span>';
-    h += `<div class="box"><h4>Queue</h4><dl class="kv"><dt>${h0}:00</dt><dd style="text-align:left">${q(hs.queueNow)}</dd><dt>${Math.min(23, h0 + 1)}:00</dt><dd style="text-align:left">${q(hs.queueNext)}</dd></dl></div>`;
+    h += `<div class="box"><h4>Queue</h4><dl class="kv"><dt>${SL.nameOf(h0)}</dt><dd style="text-align:left">${q(hs.queueNow)}</dd><dt>${SL.nameOf(Math.min(SL.count - 1, h0 + 1))}</dt><dd style="text-align:left">${q(hs.queueNext)}</dd></dl></div>`;
     return h;
   }
 
@@ -562,7 +565,6 @@
     state.world = world;
     state.mode = 'scenario';
     state.lastToastIdx = 0;
-    state.running = true; $('#btnPlay').textContent = '❚❚';
     $('#toasts').innerHTML = '';
     state.renderer.setSim(world);
     state.renderer.selectedId = world.isPool ? null : world.riders[0].id;
@@ -577,6 +579,7 @@
     $('#btnRestart').textContent = 'Replay';
     const body = $('#pbody'); body._last = null; body._curEi = null; body.scrollTop = 0;
     renderPlayer(true);
+    setRunning(true);
     if (window.innerWidth < 900) $('.mapwrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
@@ -614,10 +617,44 @@
     else if (a === 'next') {
       const all = window.WScenarios, i = all.findIndex((s) => s.id === w.scn.id);
       startScenario(all[(i + 1) % all.length].id);
-    } else if (a === 'step') { w.stepToNextEvent(); renderPlayer(true); }
+    } else if (a === 'step') { setRunning(false); w.stepToNextEvent(); renderPlayer(false); }
+    else if (a === 'prev') { setRunning(false); jumpTo(Math.max(-1, w.currentEvent() - 1)); }
+    else if (a === 'toggle') { if (w.finished) startScenario(w.scn.id); else setRunning(!state.running); }
     else if (a === 'skip') { let g = 0; while (!w.done && g++ < 500) w.stepToNextEvent(); w.advanceTo(w.vEnd); renderPlayer(true); }
     else if (a === 'test') { showTab('tests'); setTimeout(() => { const d = $$('#testList details').find((x) => x.querySelector(`[data-watch="${w.scn.id}"]`)); if (d) { d.open = true; d.scrollIntoView({ block: 'center' }); } }, 50); }
     else if (a === 'follow' && !w.isPool) { state.renderer.selectedId = w.riders[0].id; state.renderer.prevSelected = undefined; if (state.renderer.focus) state.renderer.focus(w.riders[0].pos, Math.max(state.renderer.scale, 400)); }
+  }
+
+  function setRunning(on) {
+    state.running = on;
+    $('#btnPlay').textContent = on ? '❚❚' : '▶';
+    syncPlayButtons();
+  }
+
+  function syncPlayButtons() {
+    const b = $('#plPlay'), l = $('#plPlayLbl'), w = state.world;
+    if (!b || !w) return;
+    const txt = w.finished ? '↺' : state.running ? '⏸' : '▶';
+    const lbl = w.finished ? 'Play again' : state.running ? 'Pause' : 'Play';
+    if (b.textContent !== txt) b.textContent = txt;
+    if (l && l.textContent !== lbl) l.textContent = lbl;
+    b.classList.toggle('paused', !state.running || w.finished);
+  }
+
+  /** Scenarios only run forward, so going back rebuilds the scenario and fast-forwards to event `target` (-1 = start). */
+  function jumpTo(target) {
+    const old = state.world;
+    if (!old) return;
+    const w = new P.ScenarioWorld(old.scn, state.cfg);
+    w.runThroughEvent(target);
+    state.world = w;
+    state.lastToastIdx = w.log.length;
+    $('#toasts').innerHTML = '';
+    const sel = state.renderer.selectedId;
+    state.renderer.setSim(w);
+    state.renderer.selectedId = sel;
+    $('#pbody')._curEi = null;
+    renderPlayer(false);
   }
 
   function updateScenarioHud() {
@@ -628,7 +665,7 @@
     const kp = [];
     if (w.isPool) {
       const st = w.prog.st;
-      kp.push(['Riders', w.riders.length], ['Scooters', w.scooters.length], ['Free at ' + w.focusHour + ':00', st.pool.available(w.focusHour)], ['Queue ' + w.focusHour + ':00', st.pool.queueFor(w.focusHour).length]);
+      kp.push(['Riders', w.riders.length], ['Scooters', w.scooters.length], ['Free · ' + SL.nameOf(w.focusHour), st.pool.available(w.focusHour)], ['Queue · ' + SL.nameOf(w.focusHour), st.pool.queueFor(w.focusHour).length]);
     } else {
       const r = w.riders[0], tr = w.prog.st.trip;
       const status = w.statusOf(r);
@@ -656,7 +693,15 @@
         <div class="phead"><h3>${esc(scn.title)}</h3>
           <div class="scnr">${(scn.rules || []).map((x) => `<span class="rule" data-rule="${esc(x)}">${esc(x)}</span>`).join('')}</div>
           ${scn.story ? `<p class="story">${esc(scn.story)}</p>` : ''}
-          <div class="pbtns"><button class="primary" data-pact="replay">↺ Replay</button><button class="textbtn" data-pact="step">⏭ Next event</button><button class="textbtn" data-pact="skip">⏩ To the end</button>${w.isPool ? '' : '<button class="textbtn" data-pact="follow">🎯 Follow rider</button>'}</div></div>
+          <div class="pctl" role="toolbar" aria-label="Scenario playback">
+            <button data-pact="replay" title="Start again">↺</button>
+            <button data-pact="prev" title="Previous event">⏮</button>
+            <button data-pact="toggle" class="play" id="plPlay" title="Pause / play">⏸</button>
+            <button data-pact="step" title="Next event">⏭</button>
+            <button data-pact="skip" title="To the end">⏩</button>
+          </div>
+          <div class="pctl-labels"><span>Replay</span><span>Previous</span><span id="plPlayLbl">Pause</span><span>Next</span><span>To the end</span></div>
+          ${w.isPool ? '' : '<div class="pbtns"><button class="textbtn" data-pact="follow">🎯 Follow rider</button><span class="muted" style="font-size:12px">Tip: click any step below to jump to it.</span></div>'}</div>
         <div id="pl-result"></div>
         <div id="pl-live"></div>
         <div class="box"><h4>What happens <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:600">and what the rules decide</span></h4><ol class="steps" id="pl-steps"></ol></div>
@@ -664,6 +709,7 @@
       </div>`;
     }
     const set = (id, html) => { const el = body.querySelector(id); if (el && el._last !== html) { el.innerHTML = html; el._last = html; return true; } return false; };
+    syncPlayButtons();
     set('#pl-live', w.isPool ? poolLiveHtml(w) : soloLiveHtml(w));
     const ce = w.currentEvent();
     set('#pl-steps', stepsHtml(w, ce));
@@ -686,7 +732,7 @@
       const vt = w.evV[i] ? w.evV[i].v0 : null;
       const tm = vt !== null && isFinite(vt) ? esc(E.hhmm(vt)) : '';
       const outs = (logs[i] || []).map((l) => `<div class="out ${l.kind || ''}">${esc(w.nameMsg(l.msg))}${l.rule ? `<span class="rule" data-rule="${esc(l.rule)}">${esc(l.rule)}</span>` : ''}${l.assumption ? `<span class="assume" data-assume="${l.assumption}">undecided · ${l.assumption}</span>` : ''}</div>`).join('');
-      return `<li class="${cls}"><div class="st"><span class="tm">${tm}</span>${esc(w.descs[i])}</div>${outs}</li>`;
+      return `<li class="${cls}" data-jump="${i}" title="Jump to this step"><div class="st"><span class="tm">${tm}</span>${esc(w.descs[i])}</div>${outs}</li>`;
     }).join('');
   }
 
@@ -694,7 +740,7 @@
     const st = w.prog.st, tr = st.trip, r = w.riders[0], cfg = w.prog.cfg();
     const status = w.statusOf(r);
     let h = `<div class="box live"><h4>${esc(r.name)} · ${w.prog.rider.type === '3plus' ? '3+ EV rider' : '1–2 slot rider'}<span class="chip" style="background:${COLORS[status.seg] || '#999'};color:#fff">${esc(status.label)}</span></h4>`;
-    if (w.prog.slots.length) h += `<div class="slotsline">EV slots ${w.prog.slots.map((s) => `<span class="chip">${E.hhmm(s.start).slice(0, 5)}–${E.hhmm(s.end).slice(0, 5)}</span>`).join(' ')}</div>`;
+    if (w.prog.slots.length) h += `<div class="slotsline">EV slots ${w.prog.slots.map((s) => `<span class="chip">${s.id !== undefined ? esc(SL.nameOf(s.id)) + ' ' : ''}${E.hhmm(s.start).slice(0, 5)}–${E.hhmm(s.end).slice(0, 5)}</span>`).join(' ')}</div>`;
     if (tr) {
       const c = tr.cost();
       h += `<dl class="kv"><dt>Trip</dt><dd>${esc(tr.id)} · ${esc(tr.scooterId || '')} · ${esc(tr.phase)}</dd><dt>Distance</dt><dd>${E.round2(tr.totalKm)} km</dd>${tr.billingStopMin !== null ? `<dt>Billing stopped</dt><dd>${E.hhmm(tr.billingStopMin)} · ${esc(tr.stopReason || '')}</dd>` : ''}</dl>`;
@@ -718,10 +764,10 @@
     const st = w.prog.st, pool = st.pool, hours = [];
     const all = new Set();
     Object.values(st.evHours).forEach((hs) => hs.forEach((x) => all.add(x)));
-    w.scn.events.forEach((e) => (e.slots || []).forEach((x) => all.add(Math.floor(E.parseHHMM(x) / 60))));
+    w.scn.events.forEach((e) => (e.slots || []).forEach((x) => all.add(SL.index(x))));
     if (!all.size) all.add(w.focusHour);
     for (let h = Math.min(...all); h <= Math.max(...all); h++) hours.push(h);
-    let tb = `<table class="board"><thead><tr><th></th>${hours.map((x) => `<th class="${x === w.focusHour ? 'now' : ''}">${x}</th>`).join('')}<th></th></tr></thead><tbody>`;
+    let tb = `<table class="board slots"><thead><tr><th></th>${hours.map((x) => `<th class="${x === w.focusHour ? 'now' : ''}" title="${esc(SL.label(x))}">${SL.nameOf(x)}<small>${SL.times(x)}</small></th>`).join('')}<th></th></tr></thead><tbody>`;
     w.riders.forEach((r) => {
       const evh = st.evHours[r.id] || [];
       const status = w.statusOf(r);

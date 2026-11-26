@@ -7,7 +7,7 @@ This is a separate tool, not connected to production. It exists to **understand,
 | Part | What it does |
 |---|---|
 | **Simulate** | 3D map of Namakkal (5 main roads, hub, 12 restaurants, 30 delivery areas, the fort, temple, railway), 10 riders, 5 scooters, a day clock with day/night. Tap a rider to follow them and trigger events: breakdown, emergency, accident, late return, forgotten End Ride, cancellation, fine… Every event in the log cites its rule section. |
-| **Scenarios** (Simulate → Scenarios) | Pick any rule case and watch it on its own: only the riders and scooters that story needs, with play/pause, speed, "next event", the live bill, and the rule decisions under each step. It ends with the test's pass/fail checks. Also reachable from **▶ Watch** on every test. |
+| **Scenarios** (Simulate → Scenarios) | Pick any rule case and watch it on its own: only the riders and scooters that story needs, with play/pause, previous/next event, "to the end", speed, the live bill, and the rule decisions under each step (click a step to jump to it). It ends with the test's pass/fail checks. Also reachable from **▶ Watch** on every test. |
 | **Edit values** | Every §2 value. Saving rewrites the MD (the §2 table **and** every tagged mention in the text), then commits and pushes. |
 | **Tests** | 57 rule scenarios covering every rulebook case with a rider-facing outcome. Expected results are formulas over the §2 values, so they keep passing when you change a rate and fail only when behaviour changes. |
 | **Rulebook** | The MD rendered, with the live values highlighted and the list of simulator assumptions for undecided rules. |
@@ -74,10 +74,26 @@ These show as yellow **undecided** badges in the event log:
 | A10 | §2.3 | No GST |
 | A11 | §3.5 | Rider waiting at the hub with no scooter physically free → reservation expires without a warning |
 | A12 | §8.2 | Photo rejected by staff → billing resumes from the rejection (minutes waiting for staff are not billed) |
+| A13 | §1.3 / §3 | Wangoz slots are four day parts (below); "3+ EV slots" means 3 or more of them |
 
 ## Rulebook items without a scenario
 
 These are admin or integration processes with no billing, warning or booking outcome to check, so they have no scenario: the HELD reservation TTL (§3.3, no value in §2), unauthorised scooter movement alerts (§12.2), settlement retries and reconciliation (§11.4, §15), rider deactivated mid-trip (§15, plays out like any grace breach), fines for riders who already left (§12.3, manual), licence-expiry reminders (§13), and battery % rules (pending, A6).
+
+## Wangoz slots (day parts)
+
+Wangoz slots are not hourly. The simulator uses four day parts, modelled on the pattern food-delivery platforms like Swiggy use (morning, lunch peak, evening, dinner peak). No midnight slot for now.
+
+| Slot | Time |
+|---|---|
+| Morning | 08:00 – 11:30 |
+| Lunch | 11:30 – 15:30 |
+| Evening | 15:30 – 19:00 |
+| Night | 19:00 – 23:00 |
+
+Swiggy doesn't publish its slot timings, and third-party guides disagree, so these are a starting point to replace with Wangoz's real slots. Change them in `web/js/slots.js`. Booking, the queue cutoff, early unlock, no-show, breaks, grace, the map and the tests all read this table. Scenario times are written relative to it (e.g. `lunch_end+8`), so the tests keep passing when the times change. Consecutive slots merge into one session; a gap between booked slots is a break.
+
+With 4 slots a day, the default `min_ev_slots_for_direct_reservation` of 3 means a rider needs about 11 hours of EV slots to get a direct reservation.
 
 ## Simulation-only inputs (not rules)
 
@@ -92,6 +108,7 @@ rules/wangoz-ev-rules.md   the rulebook (source of truth)
 server/main.go             local server: serves the app, saves the MD, git commit/push
 web/index.html, css/       the app
 web/js/rulesmd.js          parse the §2 table, rewrite table + tags
+web/js/slots.js            Wangoz slots (day parts and their times)
 web/js/engine.js           the rules as code
 web/js/testrunner.js       scenario runner: compiles a scenario into timed steps (formulas over §2 values)
 web/js/scenarios.js        the rule tests (also the playable scenarios)

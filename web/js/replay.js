@@ -9,7 +9,7 @@
  */
 (function (root) {
   'use strict';
-  const E = root.WEngine, T = root.WTests, M = root.WMap, S = root.WSim;
+  const E = root.WEngine, T = root.WTests, M = root.WMap, S = root.WSim, SL = root.WSlots;
 
   const POOL_NAMES = { A: 'Arun', B: 'Bala', C: 'Chitra', D: 'Dinesh', E: 'Eswar', F: 'Farook', G: 'Gopi', H: 'Hari' };
   const POOL_HOMES = { A: 'Nethaji Nagar', B: 'R.P. Pudur', C: 'C E B Colony', D: 'Ganesapuram', E: 'K K Nagar', F: 'Natarajapuram', G: 'Thiruvalluvar Colony', H: 'Sathya Nagar' };
@@ -39,7 +39,9 @@
   }
 
   /** Describe one scenario event in plain words (for the step list). */
-  function describe(ev, sc, cfg) {
+  function describe(ev, sc, cfg, scn) {
+    const slotName = (x) => { try { return SL.nameOf(SL.index(x)); } catch (e) { return String(x); } };
+    const riderSlot = (i) => { const s = scn && scn.slots ? scn.slots[i] : null; return typeof s === 'string' ? slotName(s) : `slot ${i + 1}`; };
     const tm = (v) => { try { return E.hhmm(T.time(v, sc)); } catch (e) { return String(v); } };
     const val = (v) => { try { return T.resolve(v, sc); } catch (e) { return v; } };
     const money = (m) => m ? Object.entries(val(m)).map(([k, v]) => `${k.replace(/Paise$/, '').replace(/([A-Z])/g, ' $1').toLowerCase()} ${E.rupees(v)}`).join(', ') : '';
@@ -50,7 +52,7 @@
         if (ev.rider) bits.push(Object.entries(val(ev.rider)).map(([k]) => k === 'licenceValid' ? 'licence expired' : k === 'termsAccepted' ? 'EV terms not accepted' : k).join(', '));
         if (ev.wangozSlotValid === false) bits.push('Wangoz says the slot is no longer valid');
         if (ev.money) bits.push(money(ev.money));
-        return `Scans the QR at the hub to unlock${ev.slot ? ` (slot ${ev.slot + 1})` : ''}${bits.length ? ' — ' + bits.join('; ') : ''}`;
+        return `Scans the QR at the hub to unlock${scn && scn.slots && scn.slots.length > 1 ? ` for ${riderSlot(ev.slot || 0)}` : ''}${bits.length ? ' — ' + bits.join('; ') : ''}`;
       }
       case 'drive': return `Rides ${val(ev.km)} km (${tm(ev.from)}–${tm(ev.to)})`;
       case 'wait': return `Stays parked (${tm(ev.from)}–${tm(ev.to)})`;
@@ -69,9 +71,9 @@
       case 'theft': return 'Scooter stolen — rider reports theft';
       case 'forceEnd': return 'Admin force-ends the stuck session';
       case 'faultSwap': return ev.valid === false ? 'Reports a fault — staff find nothing wrong' : `Reports a fault — staff confirm it${ev.noScooterFree ? '; no other scooter is free' : ''}`;
-      case 'cancel': return `Cancels slot${(ev.slots || [0]).length > 1 ? 's' : ''} ${(ev.slots || [0]).map((i) => i + 1).join(', ')}${ev.evReserved === false ? ' (no EV booked)' : ''}`;
+      case 'cancel': return `Cancels the ${(ev.slots || [0]).map(riderSlot).join(' and ')} slot${(ev.slots || [0]).length > 1 ? 's' : ''}${ev.evReserved === false ? ' (no EV booked)' : ''}`;
       case 'assigned': return 'A scooter frees up — assigned from the queue';
-      case 'noShow': return ev.atHub ? 'Waits at the hub, but no scooter is physically free' : 'Doesn’t come to collect the EV';
+      case 'noShow': return ev.atHub ? `Waits at the hub for ${riderSlot(ev.slot || 0)}, but no scooter is physically free` : `Doesn’t come to collect the EV for ${riderSlot(ev.slot || 0)}`;
       case 'immobilize': return `Admin tries to immobilise — scooter is ${ev.stationary === false ? 'moving' : 'stationary'}`;
       case 'fine': return `E-challan of ${E.rupees(val(ev.amountPaise))}${ev.session === false ? ' at a time nobody had the scooter' : ' matched to this rider'}`;
       case 'rateChange': return `Admin changes ${Object.keys(ev.set).join(', ')}`;
@@ -79,9 +81,9 @@
       case 'settle': return 'Weekly settlement runs';
       case 'dispute': return 'Rider raises a km dispute';
       case 'disputeResolve': return `Admin ${ev.accepted === false ? 'rejects' : 'accepts'} the dispute`;
-      case 'book': return `${POOL_NAMES[ev.rider] || ev.rider} ${ev.add ? 'adds' : 'books'} ${ev.slots.length} EV slot${ev.slots.length > 1 ? 's' : ''} (${ev.slots.join(', ')})${ev.banned ? ' — has an EV ban' : ''}${ev.licenceValid === false ? ' — licence expired' : ''}`;
+      case 'book': return `${POOL_NAMES[ev.rider] || ev.rider} ${ev.add ? 'adds' : 'books'} ${ev.slots.length} EV slot${ev.slots.length > 1 ? 's' : ''} (${ev.slots.map(slotName).join(', ')})${ev.banned ? ' — has an EV ban' : ''}${ev.licenceValid === false ? ' — licence expired' : ''}`;
       case 'release': return `${POOL_NAMES[ev.rider] || ev.rider} gives up their spot${ev.why ? ' (' + ev.why + ')' : ''}`;
-      case 'assign': return `Queue assignment for ${ev.slot}${ev.online && ev.online.length ? ` — ${ev.online.map((x) => POOL_NAMES[x] || x).join(', ')} already online` : ''}`;
+      case 'assign': return `Queue assignment for the ${slotName(ev.slot)} slot${ev.online && ev.online.length ? ` — ${ev.online.map((x) => POOL_NAMES[x] || x).join(', ')} already online` : ''}`;
       default: return ev.type;
     }
   }
@@ -104,7 +106,7 @@
       this.rand = rng(hash(scn.id));
       this.counters = { orders: 0, trips: 0, warnings: 0, revenuePaise: 0 };
       this.isPool = this.prog.kind === 'pool';
-      this.descs = scn.events.map((ev) => describe(ev, this.sc, this.cfg));
+      this.descs = scn.events.map((ev) => describe(ev, this.sc, this.cfg, scn));
       this.virtualTimes();
       this.vStart = (this.steps.length ? this.steps[0].vt : 12 * 60) - (this.isPool ? 4 : 16);
       this.vEnd = (this.steps.length ? this.steps[this.steps.length - 1].vt : 12 * 60) + 10;
@@ -151,7 +153,7 @@
       const a = areaByName(SOLO.home);
       const r = this.mkRider(SOLO.id, SOLO.name, a, 0);
       r.bookingType = this.prog.rider.type;
-      r.hours = this.prog.slots.map((s) => Math.floor(s.start / 60));
+      r.hours = this.prog.slots.map((s) => (s.id !== undefined ? s.id : SL.indexOfStart(s.start)));
       r.evHours = r.hours.slice();
       r.discipline = this.prog.discipline;
       this.riders = [r];
@@ -312,7 +314,7 @@
       });
       this.focusHour = (() => {
         const b = this.scn.events.find((e) => e.type === 'assign') || this.scn.events.find((e) => e.slots);
-        return b ? Math.floor(E.parseHHMM(b.slot || b.slots[0]) / 60) : 12;
+        return b ? SL.index(b.slot || b.slots[0]) : 1;
       })();
     }
 
@@ -397,7 +399,10 @@
       this.update();
     }
 
-    /** Jump to the next event that does something (skips minute-by-minute drive/wait steps). */
+    /**
+     * Jump forward: stop when a rule fires (the log grows) or when the next event in
+     * the story is finished, whichever comes first. Skips minute-by-minute drive/wait steps.
+     */
     stepToNextEvent() {
       if (this.done) { this.advanceTo(this.vEnd); return; }
       const before = this.prog.st.log.length;
@@ -406,10 +411,24 @@
         const s = this.steps[this.idx];
         this.t = s.vt;
         this.exec(this.idx++);
-        if (!s.motion && !s.final) break;
+        if (s.final) continue;
         if (this.prog.st.log.length > before) break;
+        const nx = this.steps[this.idx];
+        if (!nx || nx.ei !== s.ei) break; // event s.ei is complete
       }
       if (this.idx >= this.steps.length && !this.done) this.complete();
+      this.update();
+    }
+
+    /** Run every step up to and including the end of event `target` (-1 = the very start). */
+    runThroughEvent(target) {
+      while (this.idx < this.steps.length && this.steps[this.idx].ei <= target) {
+        const s = this.steps[this.idx];
+        this.t = s.vt;
+        this.exec(this.idx++);
+      }
+      if (target >= this.scn.events.length && this.idx >= this.steps.length && !this.done) this.complete();
+      if (target < 0) this.t = this.vStart;
       this.update();
     }
 
@@ -544,7 +563,7 @@
     currentEvent() {
       const s = this.steps[Math.min(this.idx, this.steps.length - 1)];
       if (!s) return -1;
-      if (this.idx >= this.steps.length) return this.scn.events.length;
+      if (this.idx >= this.steps.length) return this.done ? this.scn.events.length : this.steps[this.steps.length - 1].ei;
       const prev = this.steps[this.idx - 1];
       if (s.motion && prev && prev.ei === s.ei) return s.ei;
       return prev ? prev.ei : -1;

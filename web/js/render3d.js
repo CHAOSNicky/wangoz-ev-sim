@@ -207,7 +207,6 @@
       this.buildLamps();
       this.buildRestaurants();
       this.buildLabels();
-      this.buildTraffic();
       this.buildFx();
 
       if (this.hq) {
@@ -335,17 +334,6 @@
         const wg = new THREE.Group(); wg.add(w); wg.position.set(x, 0.22, z); g.add(wg); wheels.push(wg);
       });
       g.userData.wheels = wheels;
-      return g;
-    }
-
-    makeCar(col) {
-      const g = new THREE.Group(), mt = this.mat;
-      const paint = new THREE.MeshStandardMaterial({ color: col, roughness: 0.35, metalness: 0.3 });
-      g.add(this.mesh(new THREE.BoxGeometry(1.15, 0.5, 2.3), paint, 0, 0.5, 0));
-      g.add(this.mesh(new THREE.BoxGeometry(1.0, 0.45, 1.25), mt.glass, 0, 0.95, -0.12));
-      g.add(this.mesh(new THREE.BoxGeometry(1.02, 0.08, 1.2), paint, 0, 1.2, -0.12));
-      [-0.42, 0.42].forEach((x) => g.add(this.mesh(new THREE.SphereGeometry(0.08, 6, 4), mt.head, x, 0.55, 1.16, { noShadow: true })));
-      [[-0.55, 0.75], [0.55, 0.75], [-0.55, -0.75], [0.55, -0.75]].forEach(([x, z]) => g.add(this.mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.16, 10), mt.tyre, x, 0.22, z, { rz: Math.PI / 2 })));
       return g;
     }
 
@@ -552,20 +540,6 @@
       sl.forEach((p, i) => { o.position.set(p.x, 0.3, p.z); o.rotation.set(0, p.yaw, 0); o.updateMatrix(); im.setMatrixAt(i, o.matrix); });
       this.scene.add(im);
       for (let s = 0; s < L; s += 3) { const p = this.railAt(s); this.occAdd(p.x, p.z, 1.8); }
-      // train
-      this.train = new THREE.Group();
-      const blue = new THREE.MeshStandardMaterial({ color: '#2c5aa0', roughness: 0.4, metalness: 0.2 });
-      const cream = new THREE.MeshStandardMaterial({ color: '#efe6cf', roughness: 0.5 });
-      this.cars = [];
-      for (let c = 0; c < 5; c++) {
-        const car = new THREE.Group();
-        car.add(this.mesh(new THREE.BoxGeometry(1.15, 1.1, 3.3), c === 0 ? this.mat.maroon : blue, 0, 1.0, 0));
-        car.add(this.mesh(new THREE.BoxGeometry(1.17, 0.28, 3.1), cream, 0, 1.15, 0));
-        car.add(this.mesh(new THREE.BoxGeometry(1.0, 0.12, 3.2), this.mat.concrete, 0, 1.6, 0));
-        this.train.add(car); this.cars.push(car);
-      }
-      this.scene.add(this.train);
-      this.trainS = 0; this.trainDir = 1;
     }
 
     railAt(s) {
@@ -979,31 +953,6 @@
       this.labels.push({ sp: ringL, near: 1600, far: 150 });
     }
 
-    // ------------------------------------------------------------ ambient traffic
-    buildTraffic() {
-      const r = rng(4242), n = this.hq ? 34 : 14;
-      this.npcs = [];
-      const nodes = M.graph.nodes.filter((nd) => Math.hypot(nd.p[0], nd.p[1]) < 3.2);
-      for (let i = 0; i < n; i++) {
-        const kind = i % 7 === 0 ? 'bus' : i % 3 === 0 ? 'auto' : i % 3 === 1 ? 'bike' : 'car';
-        const obj = kind === 'bus' ? this.makeBus() : kind === 'auto' ? this.makeAuto() : kind === 'bike' ? this.makeTwoWheeler('bike', HELMETS[i % HELMETS.length], true) : this.makeCar(['#e5e7eb', '#9ca3af', '#1f2937', '#b91c1c', '#1d4ed8', '#f8fafc', '#065f46'][i % 7]);
-        if (kind === 'bike') { obj.children.forEach((c) => { if (c.material === this.mat.maroon) c.material = new THREE.MeshStandardMaterial({ color: ['#374151', '#7f1d1d', '#1e3a8a', '#111827'][i % 4], roughness: 0.4, metalness: 0.3 }); }); }
-        const start = nodes[Math.floor(r() * nodes.length)];
-        const npc = { obj, kind, pos: start.p.slice(), path: null, d: 0, speed: (kind === 'bus' ? 3.2 : kind === 'auto' ? 3.6 : 4.4 + r() * 1.6) / K, r, nodes, yaw: 0 };
-        this.newNpcRoute(npc);
-        npc.d = r() * npc.path.km;
-        this.scene.add(obj);
-        this.npcs.push(npc);
-      }
-    }
-
-    newNpcRoute(n) {
-      const to = n.nodes[Math.floor(n.r() * n.nodes.length)];
-      const rt = M.route(n.pos, to.id);
-      n.path = rt.km > 0.2 ? rt : M.route(n.pos, n.nodes[0].id);
-      n.d = 0;
-    }
-
     // ------------------------------------------------------------ fx
     buildFx() {
       const chev = canvasTex(64, 32, (c, w, h) => { c.clearRect(0, 0, w, h); c.fillStyle = '#ffffff'; c.beginPath(); c.moveTo(8, 4); c.lineTo(30, 16); c.lineTo(8, 28); c.lineTo(18, 16); c.fill(); c.beginPath(); c.moveTo(36, 4); c.lineTo(58, 16); c.lineTo(36, 28); c.lineTo(46, 16); c.fill(); });
@@ -1185,7 +1134,6 @@
       }
       const sim = this.sim;
       if (sim) this.syncWorld(sim, dt, now);
-      this.syncTraffic(dt);
       C.update();
       this.environment(sim ? sim.t : 12 * 60, now);
       this.sky.position.copy(cam.position);
@@ -1241,30 +1189,6 @@
       });
       this.restSprites.forEach((s) => { s.visible = dist < 900; });
       this.ring3.material.opacity = clamp(dist / 600, 0.15, 0.6);
-    }
-
-    syncTraffic(dt) {
-      this.npcs.forEach((n) => {
-        n.d += n.speed * dt * 60;
-        if (n.d >= n.path.km) { n.pos = n.path.pts[n.path.pts.length - 1].slice(); this.newNpcRoute(n); }
-        const p = M.pointAt(n.path, n.d), q = M.pointAt(n.path, Math.min(n.path.km, n.d + 0.01));
-        const dx = wx(q) - wx(p), dz = wz(q) - wz(p), L = Math.hypot(dx, dz);
-        if (L > 1e-4) n.yaw = lerpAngle(n.yaw, Math.atan2(dx, dz), 0.25);
-        const lane = n.kind === 'bus' ? 0.8 : 0.65;
-        const ox = Math.cos(n.yaw) * lane, oz = -Math.sin(n.yaw) * lane; // keep left (India)
-        n.obj.position.set(wx(p) + ox, 0.38, wz(p) + oz);
-        n.obj.rotation.y = n.yaw;
-        if (n.obj.userData.wheels) n.obj.userData.wheels.forEach((w) => { w.rotation.x += n.speed * dt * 60 * K / 0.25; });
-      });
-      // train shuttles along the line
-      const tr = this.rail;
-      this.trainS += this.trainDir * dt * 9;
-      if (this.trainS > tr.L - 5) this.trainDir = -1;
-      if (this.trainS < 25) this.trainDir = 1;
-      this.cars.forEach((c, i) => {
-        const p = this.railAt(this.trainS - this.trainDir * i * 3.5);
-        c.position.set(p.x, 0.25, p.z); c.rotation.y = p.yaw;
-      });
     }
 
     syncWorld(sim, dt, now) {

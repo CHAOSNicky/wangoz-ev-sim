@@ -10,6 +10,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
 const require = createRequire(import.meta.url);
 const R = require(path.join(root, 'web/js/rulesmd.js'));
+require(path.join(root, 'web/js/slots.js'));
 require(path.join(root, 'web/js/engine.js'));
 const T = require(path.join(root, 'web/js/testrunner.js'));
 const scenarios = require(path.join(root, 'web/js/scenarios.js'));
