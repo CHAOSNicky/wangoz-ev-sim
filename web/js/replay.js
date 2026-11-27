@@ -374,21 +374,15 @@
     // ---------- clock ----------
     nextStep() { return this.steps[this.idx]; }
 
+    /**
+     * Advance the clock by `minutes` of story time: always the speed the player picked,
+     * no hidden fast-forward. The one exception is a "Time skip" to a later day, which is instant.
+     */
     run(minutes) {
       if (this.finished) return;
       const nx = this.nextStep();
-      let rate = 1;
-      if (nx) {
-        const gap = nx.vt - this.t;
-        if (nx.idle || gap > 6) rate = gap > 60 ? 14 : 5;
-      } else rate = 2;
-      let t = this.t + minutes * rate;
-      if (rate > 1 && nx) {
-        let cap = null;
-        for (let i = this.idx; i < this.steps.length; i++) if (!this.steps[i].idle) { cap = this.steps[i].vt; break; }
-        if (cap !== null && t > cap && this.t < cap) t = cap;
-      }
-      this.advanceTo(t);
+      if (nx && nx.jump && this.t < nx.vt) { this.advanceTo(nx.vt); return; }
+      this.advanceTo(this.t + minutes);
     }
 
     advanceTo(t) {
